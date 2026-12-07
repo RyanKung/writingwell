@@ -1,6 +1,57 @@
 # writingwell-core
 
-Lightweight, zero-LLM English writing analyzer in pure Rust with C ABI FFI, a native GNU Emacs Dynamic Module, an embedded Prolog logic-gap engine, and a CLI.
+Lightweight, zero-LLM English writing analyzer in pure Rust with C ABI FFI, a native GNU Emacs Dynamic Module, WebAssembly bindings, an embedded Prolog logic-gap engine, a pure-Rust multi-task Transformer (`ml.rs`), and bounded continual learning (`continual.rs`, powered by [`ZeroProphet/bclr`](https://github.com/ZeroProphet/bclr)).
+
+## Architecture
+
+```mermaid
+flowchart TD
+    subgraph Hosts["Thin Host Bindings"]
+        EMACS["writingwell-emacs<br/>GNU Emacs Dynamic Module"]
+        CLI["writingwell-cli<br/>CLI Binary"]
+        FFI["writingwell-ffi<br/>C ABI (.dylib / .so / .a)"]
+        WASM["writingwell-wasm<br/>WebAssembly (Browser / Workers / Node)"]
+    end
+
+    Hosts --> ENGINE["writingwell-core::Engine"]
+
+    subgraph Symbolic["Deterministic Symbolic Pipeline"]
+        LEX["lexical.rs & thesaurus.rs<br/>Harper FST Dictionary & Synonyms"]
+        GRAM["grammar.rs<br/>Grammar, Agreement & Span Merge"]
+        SYN["syntax.rs & discourse.rs<br/>SVO Propositions, Anaphora & Cohesion"]
+        PROLOG["prolog.rs<br/>Embedded Prolog Logic-Gap Engine"]
+        LEX --> GRAM --> SYN --> PROLOG
+    end
+
+    subgraph Neural["Pure-Rust Multi-Task Neural Layer (ml.rs)"]
+        ENC["Shared Pre-Norm Transformer<br/>safetensors F32, zero ML deps"]
+        H1["GEC Edit Tagger"]
+        H2["Confusable Disambiguator"]
+        H3["Contextual Synonym Reranker"]
+        H4["Sentence-Pair NLI"]
+        ENC --> H1 & H2 & H3 & H4
+    end
+
+    subgraph BCLR["Bounded Continual Learning (continual.rs -> ZeroProphet/bclr)"]
+        SAN["WritingWellSanitizer & FrozenWritingBenchmark"]
+        LEDGER["QuarantineLedger<br/>Join-Semilattice (Consistent | Conflicted)"]
+        EPISODIC["Fast Path: EpisodicStore<br/>Instant Override & FP Suppression"]
+        SLOW["Slow Path: Idle Fresh-Weight Retrain<br/>Frozen Gate & Circuit-Breaker Rollback"]
+        SAN --> LEDGER --> EPISODIC
+        LEDGER --> SLOW
+    end
+
+    ENGINE --> Symbolic
+    ENGINE --> Neural
+    ENGINE --> BCLR
+    EPISODIC -. "instant FP filter & overrides" .-> ENGINE
+    H2 -. "confusable issues" .-> ENGINE
+    H3 -. "synonym reranking" .-> ENGINE
+    H4 -. "semantic contradictions" .-> PROLOG
+    SLOW -. "verified safetensors swap" .-> ENC
+
+    ENGINE --> OUT["scoring.rs & format.rs<br/>Multi-Dimensional Score · S-exp / JSON"]
+```
 
 ## Capabilities
 
