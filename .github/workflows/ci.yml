@@ -41,6 +41,19 @@ jobs:
       - name: Run accuracy & coverage eval
         run: cargo run --release -p writingwell-core --example eval_accuracy
 
+  python-lint:
+    name: Python Strict Lint & Typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Ruff lint
+        run: uvx ruff check training
+      - name: Ruff format check
+        run: uvx ruff format --check training
+      - name: Mypy strict typecheck
+        run: uvx mypy --config-file pyproject.toml training
+
   build-native:
     name: Build Native (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
