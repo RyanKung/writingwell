@@ -15,15 +15,14 @@ import argparse
 import json
 import pathlib
 import random
+
 import torch
 import torch.nn.functional as F
-from safetensors.torch import save_file
-
 from data import (
     CONFUSABLE_CLASSES,
     CONFUSABLE_TO_ID,
-    GEC_TAGS,
     GEC_TAG_TO_ID,
+    GEC_TAGS,
     NLI_LABELS,
     NLI_TO_ID,
     PAD_ID,
@@ -34,6 +33,7 @@ from data import (
     build_synonym_splits,
 )
 from model import WritingWellMT
+from safetensors.torch import save_file
 
 
 def pad_batch(
@@ -146,7 +146,9 @@ def evaluate_all(
     with torch.no_grad():
         gec_ids, gec_mask, gec_y = gec_batch
         gec_logits = model.forward_gec(gec_ids, gec_mask)
-        gec_acc = (gec_logits.argmax(-1)[gec_y != -100] == gec_y[gec_y != -100]).float().mean().item()
+        gec_acc = (
+            (gec_logits.argmax(-1)[gec_y != -100] == gec_y[gec_y != -100]).float().mean().item()
+        )
 
         conf_ids, conf_mask, conf_pos, conf_y = conf_batch
         conf_logits = model.forward_confusable(conf_ids, conf_mask)
@@ -171,9 +173,16 @@ def evaluate_all(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train WritingWellMT from fresh weights and export safetensors.")
+    parser = argparse.ArgumentParser(
+        description="Train WritingWellMT from fresh weights and export safetensors."
+    )
     parser.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("models/multitask-v1"))
-    parser.add_argument("--extra-json", type=pathlib.Path, default=None, help="Optional BCLR consolidated examples JSON")
+    parser.add_argument(
+        "--extra-json",
+        type=pathlib.Path,
+        default=None,
+        help="Optional BCLR consolidated examples JSON",
+    )
     parser.add_argument("--epochs", type=int, default=160)
     parser.add_argument("--lr", type=float, default=3e-3)
     parser.add_argument("--d-model", type=int, default=128)
@@ -188,7 +197,9 @@ def main() -> None:
     torch.manual_seed(args.seed)
 
     device = torch.device(
-        "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu")
+        "mps"
+        if torch.backends.mps.is_available()
+        else ("cuda" if torch.cuda.is_available() else "cpu")
     )
     print(f"Training WritingWellMT on device={device}")
 
@@ -250,7 +261,9 @@ def main() -> None:
         optimizer.zero_grad()
 
         gec_logits = model.forward_gec(tr_gec[0], tr_gec[1])
-        loss_gec = F.cross_entropy(gec_logits.view(-1, len(GEC_TAGS)), tr_gec[2].view(-1), ignore_index=-100)
+        loss_gec = F.cross_entropy(
+            gec_logits.view(-1, len(GEC_TAGS)), tr_gec[2].view(-1), ignore_index=-100
+        )
 
         conf_logits = model.forward_confusable(tr_conf[0], tr_conf[1])
         conf_picked = conf_logits[torch.arange(tr_conf[3].size(0), device=device), tr_conf[2]]
@@ -307,7 +320,9 @@ def main() -> None:
         s_ids, _ = vocab.encode_single("He go to school every morning.", args.max_len)
         s_t = torch.tensor([s_ids], dtype=torch.long)
         s_m = torch.ones_like(s_t)
-        p_ids = vocab.encode_pair("Caching reduces latency.", "Caching does not reduce latency.", args.max_len)
+        p_ids = vocab.encode_pair(
+            "Caching reduces latency.", "Caching does not reduce latency.", args.max_len
+        )
         p_t = torch.tensor([p_ids], dtype=torch.long)
         p_m = torch.ones_like(p_t)
         parity = {

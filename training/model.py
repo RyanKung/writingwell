@@ -7,6 +7,7 @@ Exact Pre-Norm Transformer architecture mirrored in pure Rust
 from __future__ import annotations
 
 import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -44,15 +45,14 @@ class TransformerBlock(nn.Module):
 
         scale = 1.0 / math.sqrt(self.head_dim)
         scores = torch.matmul(q, k.transpose(-2, -1)) * scale  # [B, H, L, L]
-        key_mask = (mask[:, None, None, :] == 0)
+        key_mask = mask[:, None, None, :] == 0
         scores = scores.masked_fill(key_mask, -1e9)
         attn = torch.softmax(scores, dim=-1)
         out = torch.matmul(attn, v).transpose(1, 2).contiguous().view(bsz, seq_len, d_model)
         x = x + self.proj(out)
 
         h2 = self.ln2(x)
-        x = x + self.fc2(gelu_tanh(self.fc1(h2)))
-        return x
+        return x + self.fc2(gelu_tanh(self.fc1(h2)))
 
 
 class WritingWellMT(nn.Module):
@@ -111,7 +111,9 @@ class WritingWellMT(nn.Module):
     def forward_confusable(self, input_ids: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         return self.confusable_head(self.encode(input_ids, mask))
 
-    def forward_syn_vec(self, input_ids: torch.Tensor, mask: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+    def forward_syn_vec(
+        self, input_ids: torch.Tensor, mask: torch.Tensor, positions: torch.Tensor
+    ) -> torch.Tensor:
         hidden = self.encode(input_ids, mask)
         idx = positions.view(-1, 1, 1).expand(-1, 1, hidden.size(-1))
         gathered = hidden.gather(1, idx).squeeze(1)
