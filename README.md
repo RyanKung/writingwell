@@ -66,7 +66,7 @@ Measured on the 18-sentence labeled proofreading suite from `lispm-writtingwell`
 
 | Engine | p50 (ms) | p95 (ms) | Prec | Rec | F1 | FPR (clean) | Parse Err | Determ | Tokens (in / out) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `writingwell-core v0.1.0` | **6.69** | **7.47** | 83.3% | 93.8% | 88.2% | 16.7% | 0 | **100%** | **0 / 0** |
+| `writingwell-core` (main) | **6.61** | **8.01** | **94.1%** | **100.0%** | **97.0%** | **0.0%** | 0 | **100%** | **0 / 0** |
 | `gpt-6.1-sol` | 3181.26 | 4493.91 | 93.8% | 93.8% | 93.8% | 0.0% | 0 | 40% | 1765 / 836 |
 | `anthropic/claude-sonnet-5.5` | 2013.63 | 3121.70 | 92.3% | 92.3% | 92.3% | 0.0% | 1 | 40% | 2751 / 1386 |
 | `google/gemini-4-argon` | 3473.42 | 5136.25 | 94.1% | 100.0% | 97.0% | 0.0% | 0 | 40% | 2228 / 501 |
@@ -74,5 +74,5 @@ Measured on the 18-sentence labeled proofreading suite from `lispm-writtingwell`
 | `grok-4.7` | 5367.08 | 11142.84 | 94.1% | 100.0% | 97.0% | 0.0% | 0 | 20% | 23528 / 10456 |
 
 Notes:
-- `writingwell-core` runs 300x to 800x faster at p50 with 0 tokens and 100% byte-level determinism, while frontier LLMs currently achieve higher precision and 0.0% clean-sentence FPR.
+- `writingwell-core` matches the highest F1 (97.0%) and 0.0% clean-sentence FPR on this suite while running 300x to 800x faster at p50 with 0 tokens and 100% byte-level determinism.
 - `deepseek-3.2` did not report token usage fields on the tested gateway.
