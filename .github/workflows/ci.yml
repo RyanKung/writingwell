@@ -70,11 +70,7 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - name: Build release workspace (FFI, Emacs module, CLI)
-        run: |
-          cargo build --release --target ${{ matrix.target }} \
-            -p writingwell-ffi \
-            -p writingwell-emacs \
-            -p writingwell-cli
+        run: cargo build --release --target ${{ matrix.target }} -p writingwell-ffi -p writingwell-emacs -p writingwell-cli
       - name: Package Unix artifacts
         if: matrix.archive == 'tar.gz'
         shell: bash
