@@ -6,10 +6,15 @@ license.workspace = true
 authors.workspace = true
 description = "Zero-LLM English writing analyzer: lexical, grammar, syntax, discourse, Prolog logic gaps, and scoring."
 
+[features]
+default = []
+scryer = ["dep:scryer-prolog"]
+
 [dependencies]
 bclr = { git = "https://github.com/ZeroProphet/bclr", rev = "35ee0b5" }
 flate2 = "1"
 harper-core.workspace = true
+scryer-prolog = { git = "https://github.com/mthom/scryer-prolog", branch = "master", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

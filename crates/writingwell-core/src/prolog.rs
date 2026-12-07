@@ -602,7 +602,28 @@ pub fn export_prolog_program(
 }
 
 /// Run the embedded Prolog engine to infer logical and discourse gaps.
+///
+/// When compiled with `--features scryer`, executes the ISO-conforming
+/// Scryer Prolog (`scryer-prolog`) WAM via a reusable thread-local machine;
+/// otherwise executes the zero-dependency built-in SLD-resolution engine.
 pub fn infer_logic_gaps(
+    syntax: &SyntaxReport,
+    discourse: &DiscourseReport,
+    extra_rules: Option<&str>,
+) -> Result<Vec<LogicGap>, WritingWellError> {
+    #[cfg(feature = "scryer")]
+    {
+        let program = export_prolog_program(syntax, discourse, extra_rules);
+        infer_logic_gaps_scryer(&program)
+    }
+    #[cfg(not(feature = "scryer"))]
+    {
+        infer_logic_gaps_builtin(syntax, discourse, extra_rules)
+    }
+}
+
+/// Run the zero-dependency built-in SLD-resolution engine directly.
+pub fn infer_logic_gaps_builtin(
     syntax: &SyntaxReport,
     discourse: &DiscourseReport,
     extra_rules: Option<&str>,
@@ -637,22 +658,142 @@ pub fn infer_logic_gaps(
         if !seen.insert((sentence_id.clone(), kind_atom.clone(), reason.clone())) {
             continue;
         }
-        let kind = match kind_atom.as_str() {
-            "unsupported_conclusion" => LogicGapKind::UnsupportedConclusion,
-            "broken_contrast" => LogicGapKind::BrokenContrast,
-            "dangling_reference" => LogicGapKind::DanglingReference,
-            "topic_drift" => LogicGapKind::TopicDrift,
-            "direct_contradiction" => LogicGapKind::DirectContradiction,
-            "unanchored_example" => LogicGapKind::UnanchoredExample,
-            _ => LogicGapKind::Custom,
-        };
         gaps.push(LogicGap {
             sentence_id,
-            kind,
+            kind: classify_logic_gap_kind(&kind_atom),
             reason,
         });
     }
 
     gaps.sort_by(|a, b| a.sentence_id.cmp(&b.sentence_id));
     Ok(gaps)
+}
+
+fn classify_logic_gap_kind(kind_atom: &str) -> LogicGapKind {
+    match kind_atom {
+        "unsupported_conclusion" => LogicGapKind::UnsupportedConclusion,
+        "broken_contrast" => LogicGapKind::BrokenContrast,
+        "dangling_reference" => LogicGapKind::DanglingReference,
+        "topic_drift" => LogicGapKind::TopicDrift,
+        "direct_contradiction" => LogicGapKind::DirectContradiction,
+        "unanchored_example" => LogicGapKind::UnanchoredExample,
+        _ => LogicGapKind::Custom,
+    }
+}
+
+#[cfg(feature = "scryer")]
+const SCRYER_ISO_DIRECTIVES: &str = r#"
+:- discontiguous(sentence/3).
+:- discontiguous(prev_sentence/2).
+:- discontiguous(has_entity/2).
+:- discontiguous(claim/5).
+:- discontiguous(connector/3).
+:- discontiguous(anaphora/2).
+:- discontiguous(semantic_link/2).
+:- discontiguous(antonym_link/2).
+:- discontiguous(logic_gap/3).
+:- dynamic(sentence/3).
+:- dynamic(prev_sentence/2).
+:- dynamic(has_entity/2).
+:- dynamic(claim/5).
+:- dynamic(connector/3).
+:- dynamic(anaphora/2).
+:- dynamic(semantic_link/2).
+:- dynamic(antonym_link/2).
+:- dynamic(logic_gap/3).
+"#;
+
+#[cfg(feature = "scryer")]
+fn scryer_term_text(term: &scryer_prolog::Term) -> Option<String> {
+    match term {
+        scryer_prolog::Term::Atom(s) | scryer_prolog::Term::String(s) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "scryer")]
+fn infer_logic_gaps_scryer(program: &str) -> Result<Vec<LogicGap>, WritingWellError> {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static SCRYER_MACHINE: RefCell<scryer_prolog::Machine> =
+            RefCell::new(scryer_prolog::MachineBuilder::default().build());
+    }
+
+    let mut iso_program = String::with_capacity(SCRYER_ISO_DIRECTIVES.len() + program.len() + 2);
+    iso_program.push_str(SCRYER_ISO_DIRECTIVES);
+    iso_program.push('\n');
+    iso_program.push_str(program);
+
+    SCRYER_MACHINE.with(|cell| {
+        let mut machine = cell.borrow_mut();
+        machine.load_module_string("writingwell", &iso_program);
+
+        let mut seen: BTreeSet<(String, String, String)> = BTreeSet::new();
+        let mut gaps = Vec::new();
+
+        for answer in machine.run_query("logic_gap(S, Kind, Reason).") {
+            let leaf = answer.map_err(|err| WritingWellError::PrologParse {
+                position: 0,
+                message: format!("scryer-prolog query error: {err:?}"),
+            })?;
+            if let scryer_prolog::LeafAnswer::LeafAnswer { bindings, .. } = leaf
+                && let (Some(s_term), Some(k_term), Some(r_term)) = (
+                    bindings.get("S"),
+                    bindings.get("Kind"),
+                    bindings.get("Reason"),
+                )
+                && let (Some(sentence_id), Some(kind_atom), Some(reason)) = (
+                    scryer_term_text(s_term),
+                    scryer_term_text(k_term),
+                    scryer_term_text(r_term),
+                )
+            {
+                if !seen.insert((sentence_id.clone(), kind_atom.clone(), reason.clone())) {
+                    continue;
+                }
+                gaps.push(LogicGap {
+                    sentence_id,
+                    kind: classify_logic_gap_kind(&kind_atom),
+                    reason,
+                });
+            }
+        }
+
+        gaps.sort_by(|a, b| a.sentence_id.cmp(&b.sentence_id));
+        Ok(gaps)
+    })
+}
+
+#[cfg(all(test, feature = "scryer"))]
+mod scryer_tests {
+    use harper_core::spell::FstDictionary;
+
+    use super::*;
+    use crate::discourse::analyze_discourse;
+    use crate::syntax::analyze_syntax;
+
+    #[test]
+    fn scryer_prolog_matches_builtin_on_all_six_logic_gap_classes() -> Result<(), WritingWellError>
+    {
+        let dict = FstDictionary::curated();
+        let samples = [
+            "This proves our point. Caching reduces latency. Therefore, bicycles are blue.",
+            "Caching reduces latency. Caching does not reduce latency.",
+            "Caching reduces latency. However, caching reduces latency.",
+            "For example, caching reduces latency.",
+            "Caching reduces latency. Bicycles are blue. Mountains are tall.",
+        ];
+        for text in samples {
+            let syntax = analyze_syntax(text, dict.as_ref());
+            let discourse = analyze_discourse(&syntax);
+            let builtin = infer_logic_gaps_builtin(&syntax, &discourse, None)?;
+            let scryer = infer_logic_gaps(&syntax, &discourse, None)?;
+            assert_eq!(
+                scryer, builtin,
+                "Scryer Prolog diverged from builtin SLD on: {text}"
+            );
+        }
+        Ok(())
+    }
 }
