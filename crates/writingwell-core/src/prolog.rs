@@ -1,18 +1,17 @@
-//! Embedded pure-Rust Prolog (SLD-resolution) engine and discourse logic-gap rules.
+//! Embedded ISO Prolog engine (Scryer Prolog) and discourse logic-gap rules.
 //!
-//! Converts extracted syntax and discourse structures into standard Prolog facts,
-//! executes declarative Horn-clause rules (with `\+` negation-as-failure and `\=`),
-//! and exports standalone `.pl` programs for external inspection or SWI-Prolog.
+//! Converts extracted syntax and discourse structures into standard ISO Prolog
+//! facts, evaluates declarative logic-gap rules on a reusable thread-local
+//! Scryer Prolog (`scryer-prolog`) WAM instance, and exports standalone `.pl`
+//! programs for external inspection.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 
 use crate::error::WritingWellError;
 use crate::model::{DiscourseReport, LogicGap, LogicGapKind, SyntaxReport};
 
-/// Maximum resolution steps per query to guarantee termination on custom rules.
-const DEFAULT_STEP_BUDGET: usize = 20_000;
-
-/// Built-in Prolog rules for detecting paragraph-level logical and discourse gaps.
+/// Built-in ISO Prolog rules for detecting paragraph-level logical and discourse gaps.
 pub const DEFAULT_LOGIC_RULES: &str = r#"
 % 1. Unsupported conclusion
 has_premise_link(S) :-
@@ -84,415 +83,31 @@ logic_gap(S, unanchored_example, 'Example marker appears without a preceding cla
     \+ prev_sentence(_, S).
 "#;
 
-/// A Prolog term.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Term {
-    /// Constant atom.
-    Atom(String),
-    /// Logic variable.
-    Var(String),
-    /// Compound term `functor(arg1, ..., argN)`.
-    Compound(String, Vec<Term>),
-}
-
-/// A goal inside a Horn clause body.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Goal {
-    /// Positive literal.
-    Pos(Term),
-    /// Negation as failure (`\+ Goal`).
-    Not(Term),
-    /// Structural inequality (`A \= B`).
-    NotEq(Term, Term),
-}
-
-/// A Prolog Horn clause (`head :- body.`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Clause {
-    /// Clause head.
-    pub head: Term,
-    /// Clause body goals (empty for facts).
-    pub body: Vec<Goal>,
-}
-
-/// Substitution mapping variable names to bound terms.
-pub type Subst = BTreeMap<String, Term>;
-
-/// Parsed Prolog knowledge base.
-#[derive(Debug, Clone, Default)]
-pub struct KnowledgeBase {
-    clauses: Vec<Clause>,
-}
-
-impl KnowledgeBase {
-    /// Parse Prolog source text and append all clauses into this knowledge base.
-    pub fn load_source(&mut self, source: &str) -> Result<(), WritingWellError> {
-        let tokens = tokenize(source)?;
-        let mut parser = Parser {
-            tokens: &tokens,
-            pos: 0,
-            anon_counter: 0,
-        };
-        while !parser.at_end() {
-            let clause = parser.parse_clause()?;
-            self.clauses.push(clause);
-        }
-        Ok(())
-    }
-
-    /// Query a single goal term and return all satisfying substitutions.
-    pub fn query(&self, goal: &Term) -> Result<Vec<Subst>, WritingWellError> {
-        let mut solutions = Vec::new();
-        let mut fresh_counter = 0usize;
-        let mut steps = 0usize;
-        self.solve_goals(
-            &[Goal::Pos(goal.clone())],
-            &BTreeMap::new(),
-            &mut fresh_counter,
-            &mut steps,
-            &mut solutions,
-        )?;
-        Ok(solutions)
-    }
-
-    fn solve_goals(
-        &self,
-        goals: &[Goal],
-        subst: &Subst,
-        fresh_counter: &mut usize,
-        steps: &mut usize,
-        solutions: &mut Vec<Subst>,
-    ) -> Result<(), WritingWellError> {
-        *steps += 1;
-        if *steps > DEFAULT_STEP_BUDGET {
-            return Err(WritingWellError::PrologStepLimit {
-                limit: DEFAULT_STEP_BUDGET,
-            });
-        }
-        let Some((first, rest)) = goals.split_first() else {
-            solutions.push(subst.clone());
-            return Ok(());
-        };
-
-        match first {
-            Goal::NotEq(a, b) => {
-                let ra = resolve(a, subst);
-                let rb = resolve(b, subst);
-                if unify(&ra, &rb, subst).is_none() {
-                    self.solve_goals(rest, subst, fresh_counter, steps, solutions)?;
-                }
-            }
-            Goal::Not(inner) => {
-                let mut inner_sols = Vec::new();
-                self.solve_goals(
-                    &[Goal::Pos(inner.clone())],
-                    subst,
-                    fresh_counter,
-                    steps,
-                    &mut inner_sols,
-                )?;
-                if inner_sols.is_empty() {
-                    self.solve_goals(rest, subst, fresh_counter, steps, solutions)?;
-                }
-            }
-            Goal::Pos(term) => {
-                for clause in &self.clauses {
-                    let renamed = rename_clause(clause, fresh_counter);
-                    if let Some(next_subst) = unify(term, &renamed.head, subst) {
-                        let mut next_goals = Vec::with_capacity(renamed.body.len() + rest.len());
-                        next_goals.extend(renamed.body);
-                        next_goals.extend_from_slice(rest);
-                        self.solve_goals(
-                            &next_goals,
-                            &next_subst,
-                            fresh_counter,
-                            steps,
-                            solutions,
-                        )?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Apply a substitution transitively to a term.
-pub fn resolve(term: &Term, subst: &Subst) -> Term {
-    match term {
-        Term::Var(name) => match subst.get(name) {
-            Some(bound) => resolve(bound, subst),
-            None => Term::Var(name.clone()),
-        },
-        Term::Atom(a) => Term::Atom(a.clone()),
-        Term::Compound(f, args) => {
-            let resolved_args = args.iter().map(|arg| resolve(arg, subst)).collect();
-            Term::Compound(f.clone(), resolved_args)
-        }
-    }
-}
-
-fn occurs_in(var: &str, term: &Term, subst: &Subst) -> bool {
-    match resolve(term, subst) {
-        Term::Var(name) => name == var,
-        Term::Atom(_) => false,
-        Term::Compound(_, args) => args.iter().any(|a| occurs_in(var, a, subst)),
-    }
-}
-
-fn unify(a: &Term, b: &Term, subst: &Subst) -> Option<Subst> {
-    let ra = resolve(a, subst);
-    let rb = resolve(b, subst);
-    match (ra, rb) {
-        (Term::Atom(x), Term::Atom(y)) if x == y => Some(subst.clone()),
-        (Term::Var(x), Term::Var(y)) if x == y => Some(subst.clone()),
-        (Term::Var(var), other) | (other, Term::Var(var)) => {
-            if occurs_in(&var, &other, subst) {
-                return None;
-            }
-            let mut next = subst.clone();
-            next.insert(var, other);
-            Some(next)
-        }
-        (Term::Compound(f1, a1), Term::Compound(f2, a2)) if f1 == f2 && a1.len() == a2.len() => {
-            let mut acc = subst.clone();
-            for (x, y) in a1.iter().zip(a2.iter()) {
-                acc = unify(x, y, &acc)?;
-            }
-            Some(acc)
-        }
-        _ => None,
-    }
-}
-
-fn rename_term(term: &Term, suffix: usize) -> Term {
-    match term {
-        Term::Atom(a) => Term::Atom(a.clone()),
-        Term::Var(v) => Term::Var(format!("{v}#{suffix}")),
-        Term::Compound(f, args) => Term::Compound(
-            f.clone(),
-            args.iter().map(|a| rename_term(a, suffix)).collect(),
-        ),
-    }
-}
-
-fn rename_clause(clause: &Clause, counter: &mut usize) -> Clause {
-    *counter += 1;
-    let suffix = *counter;
-    let body = clause
-        .body
-        .iter()
-        .map(|g| match g {
-            Goal::Pos(t) => Goal::Pos(rename_term(t, suffix)),
-            Goal::Not(t) => Goal::Not(rename_term(t, suffix)),
-            Goal::NotEq(a, b) => Goal::NotEq(rename_term(a, suffix), rename_term(b, suffix)),
-        })
-        .collect();
-    Clause {
-        head: rename_term(&clause.head, suffix),
-        body,
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Token {
-    Atom(String),
-    Var(String),
-    LParen,
-    RParen,
-    Comma,
-    Dot,
-    Neck,
-    Not,
-    NotEq,
-}
-
-fn tokenize(source: &str) -> Result<Vec<Token>, WritingWellError> {
-    let mut tokens = Vec::new();
-    let chars: Vec<char> = source.chars().collect();
-    let mut i = 0usize;
-
-    while let Some(&ch) = chars.get(i) {
-        if ch.is_whitespace() {
-            i += 1;
-            continue;
-        }
-        if ch == '%' {
-            while chars.get(i).is_some_and(|&c| c != '\n') {
-                i += 1;
-            }
-            continue;
-        }
-        match ch {
-            '(' => {
-                tokens.push(Token::LParen);
-                i += 1;
-            }
-            ')' => {
-                tokens.push(Token::RParen);
-                i += 1;
-            }
-            ',' => {
-                tokens.push(Token::Comma);
-                i += 1;
-            }
-            '.' => {
-                tokens.push(Token::Dot);
-                i += 1;
-            }
-            ':' if chars.get(i + 1) == Some(&'-') => {
-                tokens.push(Token::Neck);
-                i += 2;
-            }
-            '\\' if chars.get(i + 1) == Some(&'+') => {
-                tokens.push(Token::Not);
-                i += 2;
-            }
-            '\\' if chars.get(i + 1) == Some(&'=') => {
-                tokens.push(Token::NotEq);
-                i += 2;
-            }
-            '\'' => {
-                i += 1;
-                let mut buf = String::new();
-                while let Some(&c) = chars.get(i) {
-                    if c == '\'' {
-                        if chars.get(i + 1) == Some(&'\'') {
-                            buf.push('\'');
-                            i += 2;
-                            continue;
-                        }
-                        i += 1;
-                        break;
-                    }
-                    buf.push(c);
-                    i += 1;
-                }
-                tokens.push(Token::Atom(buf));
-            }
-            c if c.is_ascii_alphanumeric() || c == '_' => {
-                let start = i;
-                while chars
-                    .get(i)
-                    .is_some_and(|&k| k.is_ascii_alphanumeric() || k == '_')
-                {
-                    i += 1;
-                }
-                let text: String = chars.get(start..i).unwrap_or_default().iter().collect();
-                if c.is_ascii_uppercase() || c == '_' {
-                    tokens.push(Token::Var(text));
-                } else {
-                    tokens.push(Token::Atom(text));
-                }
-            }
-            other => {
-                return Err(WritingWellError::PrologParse {
-                    position: i,
-                    message: format!("unexpected character '{other}'"),
-                });
-            }
-        }
-    }
-    Ok(tokens)
-}
-
-struct Parser<'a> {
-    tokens: &'a [Token],
-    pos: usize,
-    anon_counter: usize,
-}
-
-impl<'a> Parser<'a> {
-    fn at_end(&self) -> bool {
-        self.pos >= self.tokens.len()
-    }
-
-    fn peek(&self) -> Option<&'a Token> {
-        self.tokens.get(self.pos)
-    }
-
-    fn expect(&mut self, expected: &Token) -> Result<(), WritingWellError> {
-        match self.peek() {
-            Some(tok) if tok == expected => {
-                self.pos += 1;
-                Ok(())
-            }
-            other => Err(WritingWellError::PrologParse {
-                position: self.pos,
-                message: format!("expected {expected:?}, got {other:?}"),
-            }),
-        }
-    }
-
-    fn parse_clause(&mut self) -> Result<Clause, WritingWellError> {
-        let head = self.parse_term()?;
-        let mut body = Vec::new();
-        if self.peek() == Some(&Token::Neck) {
-            self.pos += 1;
-            body.push(self.parse_goal()?);
-            while self.peek() == Some(&Token::Comma) {
-                self.pos += 1;
-                body.push(self.parse_goal()?);
-            }
-        }
-        self.expect(&Token::Dot)?;
-        Ok(Clause { head, body })
-    }
-
-    fn parse_goal(&mut self) -> Result<Goal, WritingWellError> {
-        if self.peek() == Some(&Token::Not) {
-            self.pos += 1;
-            let inner = self.parse_term()?;
-            return Ok(Goal::Not(inner));
-        }
-        let left = self.parse_term()?;
-        if self.peek() == Some(&Token::NotEq) {
-            self.pos += 1;
-            let right = self.parse_term()?;
-            return Ok(Goal::NotEq(left, right));
-        }
-        Ok(Goal::Pos(left))
-    }
-
-    fn parse_term(&mut self) -> Result<Term, WritingWellError> {
-        let Some(tok) = self.peek().cloned() else {
-            return Err(WritingWellError::PrologParse {
-                position: self.pos,
-                message: "unexpected end of input".to_owned(),
-            });
-        };
-        self.pos += 1;
-        match tok {
-            Token::Var(name) => {
-                if name == "_" {
-                    self.anon_counter += 1;
-                    Ok(Term::Var(format!("_anon{}", self.anon_counter)))
-                } else {
-                    Ok(Term::Var(name))
-                }
-            }
-            Token::Atom(name) => {
-                if self.peek() == Some(&Token::LParen) {
-                    self.pos += 1;
-                    let mut args = Vec::new();
-                    args.push(self.parse_term()?);
-                    while self.peek() == Some(&Token::Comma) {
-                        self.pos += 1;
-                        args.push(self.parse_term()?);
-                    }
-                    self.expect(&Token::RParen)?;
-                    Ok(Term::Compound(name, args))
-                } else {
-                    Ok(Term::Atom(name))
-                }
-            }
-            other => Err(WritingWellError::PrologParse {
-                position: self.pos.saturating_sub(1),
-                message: format!("expected term, got {other:?}"),
-            }),
-        }
-    }
-}
+const SCRYER_ISO_DIRECTIVES: &str = r#"
+:- use_module(library(lists)).
+:- discontiguous(sentence/3).
+:- discontiguous(prev_sentence/2).
+:- discontiguous(has_entity/2).
+:- discontiguous(claim/5).
+:- discontiguous(connector/3).
+:- discontiguous(anaphora/2).
+:- discontiguous(semantic_link/2).
+:- discontiguous(antonym_link/2).
+:- discontiguous(has_premise_link/1).
+:- discontiguous(has_contrast_signal/2).
+:- discontiguous(logic_gap/3).
+:- dynamic(sentence/3).
+:- dynamic(prev_sentence/2).
+:- dynamic(has_entity/2).
+:- dynamic(claim/5).
+:- dynamic(connector/3).
+:- dynamic(anaphora/2).
+:- dynamic(semantic_link/2).
+:- dynamic(antonym_link/2).
+:- dynamic(has_premise_link/1).
+:- dynamic(has_contrast_signal/2).
+:- dynamic(logic_gap/3).
+"#;
 
 /// Format an arbitrary string safely as a Prolog atom.
 fn prolog_atom(raw: &str) -> String {
@@ -601,72 +216,14 @@ pub fn export_prolog_program(
     program
 }
 
-/// Run the embedded Prolog engine to infer logical and discourse gaps.
-///
-/// When compiled with `--features scryer`, executes the ISO-conforming
-/// Scryer Prolog (`scryer-prolog`) WAM via a reusable thread-local machine;
-/// otherwise executes the zero-dependency built-in SLD-resolution engine.
+/// Run the embedded Scryer Prolog WAM to infer logical and discourse gaps.
 pub fn infer_logic_gaps(
     syntax: &SyntaxReport,
     discourse: &DiscourseReport,
     extra_rules: Option<&str>,
 ) -> Result<Vec<LogicGap>, WritingWellError> {
-    #[cfg(feature = "scryer")]
-    {
-        let program = export_prolog_program(syntax, discourse, extra_rules);
-        infer_logic_gaps_scryer(&program)
-    }
-    #[cfg(not(feature = "scryer"))]
-    {
-        infer_logic_gaps_builtin(syntax, discourse, extra_rules)
-    }
-}
-
-/// Run the zero-dependency built-in SLD-resolution engine directly.
-pub fn infer_logic_gaps_builtin(
-    syntax: &SyntaxReport,
-    discourse: &DiscourseReport,
-    extra_rules: Option<&str>,
-) -> Result<Vec<LogicGap>, WritingWellError> {
     let program = export_prolog_program(syntax, discourse, extra_rules);
-    let mut kb = KnowledgeBase::default();
-    kb.load_source(&program)?;
-
-    let query = Term::Compound(
-        "logic_gap".to_owned(),
-        vec![
-            Term::Var("S".to_owned()),
-            Term::Var("Kind".to_owned()),
-            Term::Var("Reason".to_owned()),
-        ],
-    );
-    let solutions = kb.query(&query)?;
-
-    let mut seen: BTreeSet<(String, String, String)> = BTreeSet::new();
-    let mut gaps = Vec::new();
-
-    for subst in solutions {
-        let Term::Atom(sentence_id) = resolve(&Term::Var("S".to_owned()), &subst) else {
-            continue;
-        };
-        let Term::Atom(kind_atom) = resolve(&Term::Var("Kind".to_owned()), &subst) else {
-            continue;
-        };
-        let Term::Atom(reason) = resolve(&Term::Var("Reason".to_owned()), &subst) else {
-            continue;
-        };
-        if !seen.insert((sentence_id.clone(), kind_atom.clone(), reason.clone())) {
-            continue;
-        }
-        gaps.push(LogicGap {
-            sentence_id,
-            kind: classify_logic_gap_kind(&kind_atom),
-            reason,
-        });
-    }
-
-    gaps.sort_by(|a, b| a.sentence_id.cmp(&b.sentence_id));
-    Ok(gaps)
+    infer_logic_gaps_scryer(&program)
 }
 
 fn classify_logic_gap_kind(kind_atom: &str) -> LogicGapKind {
@@ -681,33 +238,6 @@ fn classify_logic_gap_kind(kind_atom: &str) -> LogicGapKind {
     }
 }
 
-#[cfg(feature = "scryer")]
-const SCRYER_ISO_DIRECTIVES: &str = r#"
-:- discontiguous(sentence/3).
-:- discontiguous(prev_sentence/2).
-:- discontiguous(has_entity/2).
-:- discontiguous(claim/5).
-:- discontiguous(connector/3).
-:- discontiguous(anaphora/2).
-:- discontiguous(semantic_link/2).
-:- discontiguous(antonym_link/2).
-:- discontiguous(has_premise_link/1).
-:- discontiguous(has_contrast_signal/2).
-:- discontiguous(logic_gap/3).
-:- dynamic(sentence/3).
-:- dynamic(prev_sentence/2).
-:- dynamic(has_entity/2).
-:- dynamic(claim/5).
-:- dynamic(connector/3).
-:- dynamic(anaphora/2).
-:- dynamic(semantic_link/2).
-:- dynamic(antonym_link/2).
-:- dynamic(has_premise_link/1).
-:- dynamic(has_contrast_signal/2).
-:- dynamic(logic_gap/3).
-"#;
-
-#[cfg(feature = "scryer")]
 fn scryer_term_text(term: &scryer_prolog::Term) -> Option<String> {
     match term {
         scryer_prolog::Term::Atom(s) | scryer_prolog::Term::String(s) => Some(s.clone()),
@@ -715,10 +245,7 @@ fn scryer_term_text(term: &scryer_prolog::Term) -> Option<String> {
     }
 }
 
-#[cfg(feature = "scryer")]
 fn infer_logic_gaps_scryer(program: &str) -> Result<Vec<LogicGap>, WritingWellError> {
-    use std::cell::RefCell;
-
     thread_local! {
         static SCRYER_MACHINE: RefCell<scryer_prolog::Machine> =
             RefCell::new(scryer_prolog::MachineBuilder::default().build());
@@ -769,8 +296,8 @@ fn infer_logic_gaps_scryer(program: &str) -> Result<Vec<LogicGap>, WritingWellEr
     })
 }
 
-#[cfg(all(test, feature = "scryer"))]
-mod scryer_tests {
+#[cfg(test)]
+mod tests {
     use harper_core::spell::FstDictionary;
 
     use super::*;
@@ -778,26 +305,82 @@ mod scryer_tests {
     use crate::syntax::analyze_syntax;
 
     #[test]
-    fn scryer_prolog_matches_builtin_on_all_six_logic_gap_classes() -> Result<(), WritingWellError>
-    {
+    fn scryer_detects_all_six_builtin_logic_gap_classes() -> Result<(), WritingWellError> {
         let dict = FstDictionary::curated();
-        let samples = [
-            "This proves our point. Caching reduces latency. Therefore, bicycles are blue.",
-            "Caching reduces latency. Caching does not reduce latency.",
-            "Caching reduces latency. However, caching reduces latency.",
-            "For example, caching reduces latency.",
-            "Caching reduces latency. Bicycles are blue. Mountains are tall.",
+        let cases = [
+            ("This proves our point.", LogicGapKind::DanglingReference),
+            (
+                "Caching reduces latency. Therefore, bicycles are blue.",
+                LogicGapKind::UnsupportedConclusion,
+            ),
+            (
+                "Caching reduces latency. However, caching reduces latency.",
+                LogicGapKind::BrokenContrast,
+            ),
+            (
+                "Caching reduces latency. Bicycles are blue.",
+                LogicGapKind::TopicDrift,
+            ),
+            (
+                "Caching reduces latency. Caching does not reduce latency.",
+                LogicGapKind::DirectContradiction,
+            ),
+            (
+                "For example, caching reduces latency.",
+                LogicGapKind::UnanchoredExample,
+            ),
         ];
-        for text in samples {
+
+        for (text, expected_kind) in cases {
             let syntax = analyze_syntax(text, dict.as_ref());
             let discourse = analyze_discourse(&syntax);
-            let builtin = infer_logic_gaps_builtin(&syntax, &discourse, None)?;
-            let scryer = infer_logic_gaps(&syntax, &discourse, None)?;
-            assert_eq!(
-                scryer, builtin,
-                "Scryer Prolog diverged from builtin SLD on: {text}"
+            let gaps = infer_logic_gaps(&syntax, &discourse, None)?;
+            assert!(
+                gaps.iter().any(|g| g.kind == expected_kind),
+                "expected {expected_kind:?} for {text:?}, got {gaps:?}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn scryer_supports_iso_prolog_custom_rules_with_findall_and_arithmetic()
+    -> Result<(), WritingWellError> {
+        let dict = FstDictionary::curated();
+        let text = "Caching reduces latency. Caching reduces latency. Caching reduces latency.";
+        let syntax = analyze_syntax(text, dict.as_ref());
+        let discourse = analyze_discourse(&syntax);
+        let custom_rule = r#"
+logic_gap(S, repeated_claim, 'Paragraph repeats the same subject-verb claim at least 3 times') :-
+    sentence(S, Para, pos1),
+    claim(S, Subj, Verb, _, _),
+    findall(Sx, (sentence(Sx, Para, _), claim(Sx, Subj, Verb, _, _)), Matches),
+    length(Matches, Count),
+    Count >= 3.
+"#;
+        let gaps = infer_logic_gaps(&syntax, &discourse, Some(custom_rule))?;
+        assert!(
+            gaps.iter()
+                .any(|g| g.kind == LogicGapKind::Custom && g.sentence_id == "s1"),
+            "expected custom repeated_claim gap on s1, got {gaps:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn scryer_scales_cleanly_on_long_documents() -> Result<(), WritingWellError> {
+        let dict = FstDictionary::curated();
+        let mut text = String::new();
+        for i in 0..200 {
+            if i > 0 {
+                text.push(' ');
+            }
+            text.push_str("Caching reduces latency.");
+        }
+        let syntax = analyze_syntax(&text, dict.as_ref());
+        let discourse = analyze_discourse(&syntax);
+        let gaps = infer_logic_gaps(&syntax, &discourse, None)?;
+        assert!(gaps.is_empty(), "expected no logic gaps, got {gaps:?}");
         Ok(())
     }
 }
