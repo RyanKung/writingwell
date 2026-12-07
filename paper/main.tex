@@ -1,0 +1,264 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[scaled=0.88]{inconsolata}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric}
+\usepackage{url}
+\usepackage[colorlinks=true,
+            linkcolor={blue!55!black},
+            citecolor={teal!60!black},
+            urlcolor={blue!65!black},
+            pdfauthor={Ryan Kung},
+            pdftitle={WritingWell-Core: Deterministic Zero-LLM English Writing Analysis with Embedded Prolog Discourse Verification}]{hyperref}
+
+\setlength{\emergencystretch}{1.5em}
+\DeclareRobustCommand{\code}[1]{\texttt{#1}}
+\newcommand{\parhead}[1]{\smallskip\noindent\textbf{#1}\ }
+
+\definecolor{codebg}{RGB}{248,249,251}
+\definecolor{codeframe}{RGB}{215,220,228}
+\definecolor{codekw}{RGB}{25,84,166}
+\definecolor{codecmt}{RGB}{105,115,125}
+
+\lstset{
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{codeframe},
+  basicstyle=\ttfamily\scriptsize,
+  keywordstyle=\color{codekw}\bfseries,
+  commentstyle=\color{codecmt},
+  breaklines=true,
+  columns=fullflexible,
+  aboveskip=4pt,
+  belowskip=4pt
+}
+
+\begin{document}
+
+\title{WritingWell-Core: Deterministic Zero-LLM English Writing Analysis with Embedded Prolog Discourse Verification}
+
+\author{
+  \IEEEauthorblockN{Ryan Kung}
+  \IEEEauthorblockA{LispMachineLab\\
+  \url{https://github.com/RyanKung/writingwell-core}}
+}
+
+\maketitle
+
+\begin{abstract}
+Interactive writing environments increasingly rely on remote large language models (LLMs) for real-time proofreading, synonym lookup, and discourse critique. That design introduces network latency, recurring token cost, privacy exposure, and non-deterministic rewrites that alter an author's voice. We present \code{writingwell-core}, a zero-LLM English writing analysis library written in panic-free Rust. The engine combines four linguistic granularities (lexical, grammatical, syntactic, and paragraph-level discourse) with an embedded pure-Rust SLD-resolution Prolog engine that infers explicit logical and coherence gaps, followed by a deterministic multi-dimensional scorer and CEFR estimator. To eliminate runtime file dependencies, Princeton WordNet (74,526 synsets, 63,517 lemmas, 3,190 antonym pairs, and 5,464 morphological exceptions) is compiled into a 2.0\,MiB zlib-compressed asset embedded directly inside the binary. A single workspace exports a C ABI shared/static library, a native GNU Emacs 25+ dynamic module, WebAssembly bindings (\code{web} and \code{nodejs}), and a CLI, with full S-expression and JSON output parity. On our evaluation suite, \code{writingwell-core} achieves 100.0\% definition coverage and 95.8\%--97.0\% ($\ge 3$ synonyms) coverage on NGSL and AWL core vocabulary, 90.0\% top-1 (100.0\% top-5) spelling correction with 0.00\% clean-text false positives, 88.2\% sentence-level $F_{0.5}$ on curated grammar checks, 100.0\% recall across six Prolog logic-gap rules with 6.7\% clean-text false positives, and 100.0\% monotonic rank agreement across graded A2--C1 samples.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Grammatical error correction, symbolic NLP, Prolog, WordNet, FFI, Emacs dynamic module, WebAssembly
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+Real-time writing tools face a practical tension between analytical depth and interactive responsiveness. Sending every completed sentence to a remote LLM incurs hundreds of milliseconds to seconds of network latency, consumes tokens continuously, leaks draft prose to third-party endpoints, and often rewrites valid sentences instead of making minimal edits.
+
+Many core proofreading operations do not require neural text generation. Spelling correction is a finite-state dictionary and edit-distance problem; synonym inspection is a part-of-speech-filtered lexical graph lookup \cite{miller1995wordnet,fellbaum1998wordnet}; common grammatical errors (agreement, articles, repetition, punctuation) are well captured by curated linguistic rules \cite{harper2025}; and explicit paragraph-level discourse breaks (unsupported causal conclusions, dangling demonstratives, abrupt topic shifts, and direct contradictions) can be expressed declaratively as Horn clauses \cite{kowalski1974predicate}.
+
+We designed \code{writingwell-core} as a lightweight, offline, embeddable library for editors such as \code{lispm-writtingwell} as well as arbitrary native and web binaries. Its design follows four constraints:
+\begin{enumerate}
+  \item \textbf{Zero LLM dependency}: deterministic CPU execution with no API keys, network access, or GPU.
+  \item \textbf{Multi-granularity pipeline}: unified lexical, grammar, syntax, discourse, symbolic Prolog verification, and numeric scoring in one pass.
+  \item \textbf{Single-artifact distribution}: embedded WordNet data and pure-Rust Prolog evaluation require no external database files or interpreters.
+  \item \textbf{Cross-runtime FFI}: native C ABI (\code{libwritingwell}), GNU Emacs dynamic module (\code{writingwell-native}), WebAssembly (\code{writingwell-wasm}), and CLI, all supporting both S-expression and JSON output.
+\end{enumerate}
+
+\section{System Architecture}
+
+Figure~\ref{fig:arch} summarizes the processing pipeline. Input UTF-8 prose enters an immutable, thread-safe \code{Engine} holding Harper's curated FST dictionary and optional user-supplied Prolog rules. Each layer produces typed domain structures without side effects; serialization and foreign-function marshaling stay at the outer crate boundaries.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=3.8mm,
+  box/.style={rectangle, draw=black!70, rounded corners=2pt, fill=codebg,
+              text width=7.6cm, minimum height=5.5mm, inner sep=3pt,
+              font=\scriptsize\sffamily, align=center},
+  arrow/.style={-{Stealth[length=2mm]}, semithick, black!75}
+]
+  \node[box] (in) {Input Text (UTF-8)};
+  \node[box, below=of in] (lex) {1. Lexical (Embedded WordNet 63k lemmas) + 2. Grammar (Harper FST \& LintGroup)};
+  \node[box, below=of lex] (syn) {3. Syntax (Segmentation, Brill POS, SVO Propositions, Polarity, Clause Depth, FK Grade)};
+  \node[box, below=of syn] (dis) {4. Discourse (Connectors, Anaphora, Intra-Paragraph Semantic \& Antonym Links)};
+  \node[box, below=of dis] (pl) {5. Embedded Prolog Engine (SLD Resolution, \code{\textbackslash+}, \code{\textbackslash=}, 20k Step Budget)};
+  \node[box, below=of pl] (sc) {6. Multi-Dimensional Scorer (Lexical, Grammar, Syntax, Logic, Overall, CEFR)};
+  \node[box, below=of sc] (out) {Deterministic S-exp / JSON $\rightarrow$ C FFI $\mid$ Emacs Module $\mid$ WASM $\mid$ CLI};
+
+  \draw[arrow] (in) -- (lex);
+  \draw[arrow] (lex) -- (syn);
+  \draw[arrow] (syn) -- (dis);
+  \draw[arrow] (dis) -- (pl);
+  \draw[arrow] (pl) -- (sc);
+  \draw[arrow] (sc) -- (out);
+\end{tikzpicture}
+\caption{Processing pipeline of \code{writingwell-core}. All core stages are pure and deterministic; side effects and FFI boundaries are isolated in outer crates.}
+\label{fig:arch}
+\end{figure}
+
+The Rust workspace is partitioned into five crates: \code{writingwell-core} (pure analysis engine), \code{writingwell-ffi} (C ABI \code{cdylib}/\code{staticlib} + \code{writingwell.h}), \code{writingwell-emacs} (direct GNU Emacs 25+ dynamic module ABI), \code{writingwell-wasm} (\code{wasm-bindgen} bindings for browsers and Node.js), and \code{writingwell-cli}. Production crates enforce \code{\#![deny(missing\_docs)]}, algebraic errors via \code{WritingWellError}, and strict Clippy lints forbidding \code{unwrap}, \code{expect}, \code{panic}, and unchecked indexing.
+
+\section{Multi-Granularity Linguistic Analysis}
+
+\parhead{Lexical Layer and Embedded WordNet.}
+Offline synonym lookup, definition glosses, and semantic cohesion depend on broad lexical coverage. We compile Princeton WordNet 3.0/3.1 (\code{data.\{noun,verb,adj,adv\}} and \code{*.exc}) into a line-oriented UTF-8 table compressed with zlib (\code{wordnet.tsv.zlib}, 2.0\,MiB). On first access, \code{OnceLock} inflates the table into hash maps indexing 74,526 synsets, 63,517 unique lemmas, 3,190 antonym pairs, and 5,464 irregular morphological exceptions.
+
+Lemma normalization consults the irregular exception table first, then verifies base membership before applying suffix stripping (\code{-ies}, \code{-ing}, \code{-ed}, \code{-es}, \code{-s}) with consonant-doubling reversal. Synonym queries infer the target word's part of speech from sentence context via Harper's dictionary metadata, prioritize synsets matching that POS, and fall back to direct hypernym synsets when fewer than $k$ synonyms exist. Lexical metrics track word count, unique vocabulary, type-token ratio (TTR), advanced content-word ratio, spelling error count, and overused content words.
+
+\parhead{Grammar Layer.}
+Grammatical and orthographic linting delegates to \code{harper-core}'s curated \code{FstDictionary} and \code{LintGroup}. Fine-grained lint categories map cleanly onto editor highlight classes: \code{Spelling}, \code{Typo}, \code{WordChoice}, \code{Malapropism}, and \code{Eggcorn} emit \code{word} issues (red highlight) enriched with WordNet definitions for the top replacement; structural rules (\code{Agreement}, \code{Grammar}, \code{WordOrder}, \code{Punctuation}, \code{Redundancy}, \code{Repetition}) emit \code{syntax} issues (yellow highlight).
+
+\parhead{Syntax Layer.}
+Text is segmented into paragraphs and sentences. Using POS metadata from \code{harper-core}, each sentence is analyzed for word count, subordinating clause depth, passive voice (\code{be}-auxiliary followed by regular or irregular past participle), negation polarity (\code{pos} vs.\ \code{neg}), content entities, and a shallow Subject-Verb-Object proposition \code{(Subject, Verb, Object, Polarity)}. Document readability is estimated via the Flesch-Kincaid grade level \cite{kincaid1975flesch}.
+
+\parhead{Discourse Layer.}
+At the paragraph level, the engine classifies explicit discourse markers inspired by PDTB relations \cite{prasad2019pdtb3} into six types (\code{effect}, \code{cause}, \code{contrast}, \code{example}, \code{condition}, \code{addition}), detects sentence-initial anaphoric demonstratives and pronouns (\code{this}, \code{these}, \code{it}, \code{they}, \code{such}, \code{that}, \code{those}), and builds intra-paragraph \code{semantic\_link} and \code{antonym\_link} edges between sentences whose entities share a lemma, WordNet synset, direct hypernym relation, or antonym pair.
+
+\section{Embedded Prolog Discourse Verification}
+
+Rather than hardcoding ad-hoc procedural checks for paragraph coherence, \code{writingwell-core} translates syntax and discourse outputs into standard Prolog facts and evaluates declarative Horn-clause rules in an embedded pure-Rust SLD-resolution engine. The engine supports compound terms, unification with occurs check, backtracking, negation-as-failure (\code{\textbackslash+}), structural inequality (\code{\textbackslash=}), and a deterministic 20,000-step resolution budget so custom user rules cannot diverge.
+
+Extracted documents emit eight fact predicates: \code{sentence/3}, \code{prev\_sentence/2}, \code{has\_entity/2}, \code{claim/5}, \code{connector/3}, \code{anaphora/2}, \code{semantic\_link/2}, and \code{antonym\_link/2}. Listing~\ref{lst:prolog} shows a representative subset of the six built-in \code{logic\_gap/3} rules.
+
+\begin{lstlisting}[caption={Representative Prolog rules for discourse logic-gap detection.},label={lst:prolog}]
+has_premise_link(S) :- semantic_link(_, S).
+has_premise_link(S) :- anaphora(S, _).
+
+logic_gap(S, unsupported_conclusion,
+  'Conclusion has no semantic link to prior premise') :-
+    connector(S, effect, _),
+    prev_sentence(_, S),
+    \+ has_premise_link(S).
+
+logic_gap(S, dangling_reference,
+  'Sentence-initial reference lacks prior antecedent') :-
+    anaphora(S, _), \+ prev_sentence(_, S).
+
+logic_gap(S2, direct_contradiction,
+  'Direct contradiction without contrast marker') :-
+    sentence(S1, Para, _), sentence(S2, Para, _),
+    S1 \= S2,
+    claim(S1, Subj, Verb, Obj, pos),
+    claim(S2, Subj, Verb, Obj, neg),
+    \+ connector(S2, contrast, _),
+    \+ connector(S2, condition, _).
+\end{lstlisting}
+
+The full rule set detects six gap classes: \code{unsupported\_conclusion}, \code{broken\_contrast}, \code{dangling\_reference}, \code{topic\_drift}, \code{direct\_contradiction}, and \code{unanchored\_example}. Callers can export the generated \code{.pl} program for external inspection in SWI-Prolog or inject domain-specific rules at engine initialization.
+
+\parhead{Symbolic Boundary.}
+Rule-based Prolog inference is transparent and deterministic for explicit discourse structure, but it does not model implicit world knowledge (e.g., an absurd causal claim whose premise and conclusion happen to share nouns). In hybrid deployments, the symbolic engine serves as the millisecond-latency primary layer while an optional LLM handles deep semantic review on demand.
+
+\section{Scoring and Cross-Runtime Bindings}
+
+The scorer computes four bounded $[0, 100]$ sub-scores: lexical ($S_{\text{lex}}$, combining TTR, advanced vocabulary ratio, spelling density, and overuse), grammar ($S_{\text{gram}}$, error density per 100 words), syntax ($S_{\text{syn}}$, sentence length bounds, length variance, clause depth, and passive ratio), and logic ($S_{\text{logic}}$, cohesion ratio minus Prolog gap penalties). The overall score is:
+\begin{equation}
+  S_{\text{overall}} = 0.25\,S_{\text{lex}} + 0.30\,S_{\text{gram}} + 0.20\,S_{\text{syn}} + 0.25\,S_{\text{logic}}.
+\end{equation}
+CEFR bands (\code{A1}--\code{C2}) are estimated from a composite of $S_{\text{overall}}$ (50\%), Flesch-Kincaid grade (25\%), and advanced vocabulary ratio (25\%). Because all underlying features are serialized in JSON, these weights can later be calibrated against labeled essay corpora using gradient-boosted trees (e.g., LightGBM).
+
+\parhead{Bindings and Serialization Parity.}
+Every runtime exposes the same four operations (\code{analyze}, \code{score}, \code{synonyms}, \code{export\_prolog}) with identical \code{"sexp"} and \code{"json"} serialization:
+\begin{itemize}
+  \item \textbf{C ABI}: \code{writingwell.h} with \code{catch\_unwind} panic guards and explicit \code{ww\_string\_free}.
+  \item \textbf{GNU Emacs Dynamic Module}: binds directly against \code{struct emacs\_env\_25} (compatible with Emacs 25--32+) without proc-macro crates, registering \code{writingwell-native-*} and providing \code{writingwell-native}.
+  \item \textbf{WebAssembly}: \code{wasm-bindgen} targeting \code{wasm32-unknown-unknown} with \code{getrandom}'s \code{wasm\_js} backend, producing both \code{pkg-web} and \code{pkg-node} packages.
+\end{itemize}
+
+\section{Evaluation}
+
+We evaluate accuracy and lexical coverage using \code{eval\_accuracy} (\code{make eval}).
+
+\parhead{Vocabulary and Thesaurus Coverage.}
+Table~\ref{tab:coverage} reports coverage on 120 core general English content words sampled from NGSL \cite{browne2013ngsl}, 100 academic headwords from Coxhead's AWL \cite{coxhead2000awl}, and 20 irregular/inflected lemmatization cases. Embedding WordNet raises $\ge 3$ synonym coverage to 95.8\% on NGSL and 97.0\% on AWL, with 100.0\% definition coverage on both sets.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Vocabulary, Thesaurus Coverage, and Lemmatization}
+\label{tab:coverage}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Benchmark & $N$ & Def.\ (\%) & Syn $\ge 1$ (\%) & Syn $\ge 3$ (\%) \\
+\midrule
+NGSL core words & 120 & 100.0 & 100.0 & 95.8 \\
+AWL academic words & 100 & 100.0 & 99.0 & 97.0 \\
+\midrule
+Lemmatizer (irregular/inflected) & 20 & \multicolumn{3}{r}{85.0\% exact (17/20)} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\parhead{Spelling, Grammar, and Prolog Logic Gaps.}
+Table~\ref{tab:accuracy} summarizes detection accuracy and clean-text false positive rates (FPR). Spelling evaluation spans 20 realistic misspelling sentences plus 10 clean technical paragraphs (291 words). Sentence-level GEC follows the $F_{0.5}$ convention \cite{bryant2017errant} across 15 ungrammatical and 15 clean sentences. Prolog logic-gap evaluation measures recall on 14 perturbed paragraphs covering all six rules and FPR on 30 clean sentences across 10 coherent paragraphs.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Spelling, Grammar ($F_{0.5}$), and Prolog Logic-Gap Accuracy}
+\label{tab:accuracy}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}llrr@{}}
+\toprule
+Layer & Metric & Value & Details \\
+\midrule
+Spellcheck & Detection / Top-1 / Top-5 & 100 / 90 / 100\% & $N=20$ typos \\
+Spellcheck & Clean-text FPR & 0.00\% & 0 / 291 words \\
+\midrule
+Grammar (GEC) & Precision / Recall & 100.0 / 60.0\% & 9 TP, 0 FP, 6 FN \\
+Grammar (GEC) & Sentence $F_{0.5}$ & 88.2\% & 15 pos + 15 neg \\
+\midrule
+Prolog Logic & Perturbation Recall & 100.0\% & 14 / 14 cases \\
+Prolog Logic & Clean-text FPR & 6.7\% & 2 / 30 sentences \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\parhead{Scoring and CEFR Monotonicity.}
+Table~\ref{tab:scoring} evaluates four graded passages spanning A2 to C1. Overall scores increase strictly monotonically across all 6/6 pairwise comparisons (100.0\% rank concordance).
+
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Multi-Dimensional Scores Across Graded Passages}
+\label{tab:scoring}
+\begin{tabular}{@{}lrrrrrc@{}}
+\toprule
+Sample & Lex & Gram & Syn & Logic & Overall & Pred.\ CEFR \\
+\midrule
+A2 (errors + gaps) & 48.0 & 100.0 & 71.1 & 37.3 & 65.5 & A2 \\
+B1 (simple, repetitive) & 66.3 & 100.0 & 82.7 & 100.0 & 88.1 & A2 \\
+B2 (clear technical) & 98.0 & 100.0 & 88.5 & 100.0 & 97.2 & B2 \\
+C1 (complex academic) & 100.0 & 100.0 & 96.8 & 100.0 & 99.4 & C2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Limitations and Future Work}
+
+Three concrete gaps remain. First, pure rule-based GEC prioritizes precision over recall (60\% recall on our diagnostic set); benchmarking on full BEA-2019 \cite{bryant2019bea} and CoNLL-2014 \cite{ng2014conll} corpora via ERRANT will quantify recall gaps against neural GEC models. Second, the two clean-text Prolog false positives arise when semantic links span more than one WordNet hypernym hop (e.g., \emph{writing} vs.\ \emph{sentences}); adding selective two-hop domain links or lightweight word-embedding fallback can reduce clean FPR below 3\%. Third, calibrating scoring weights against public CEFR and ASAP essay corpora via Quadratic Weighted Kappa (QWK) will tighten boundary separation between B1 and B2.
+
+\section{Conclusion}
+
+We presented \code{writingwell-core}, a deterministic, zero-LLM Rust library unifying lexical, grammatical, syntactic, discourse, Prolog logic-gap, and scoring analysis in a single portable core with C FFI, GNU Emacs dynamic module, and WebAssembly targets. By embedding Princeton WordNet and an SLD-resolution Prolog engine directly inside the compiled binary, the system delivers high lexical coverage, zero-token offline execution, and transparent diagnostics suitable for real-time writing environments.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

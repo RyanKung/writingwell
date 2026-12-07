@@ -25,6 +25,7 @@ Lightweight, zero-LLM English writing analyzer in pure Rust with C ABI FFI, a na
 - `crates/writingwell-emacs`: Native GNU Emacs 25+ Dynamic Module (`libwritingwell_native.dylib` / `.so`) providing `writingwell-native`.
 - `crates/writingwell-wasm`: WebAssembly (`wasm-bindgen`) library for browsers, Cloudflare Workers, and Node.js.
 - `crates/writingwell-cli`: CLI binary (`writingwell`).
+- `paper/`: Technical paper ([main.pdf](paper/main.pdf), [main.tex](paper/main.tex)).
 
 ## Build & Verify
 
