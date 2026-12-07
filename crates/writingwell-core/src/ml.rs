@@ -262,9 +262,8 @@ fn parse_safetensors_f32(bytes: &[u8]) -> Result<HashMap<String, Tensor>, Writin
         }
 
         let mut data = Vec::with_capacity(expected_elems);
-        for chunk in raw.chunks_exact(4) {
-            let mut b = [0u8; 4];
-            b.copy_from_slice(chunk);
+        let (chunks, _) = raw.as_chunks::<4>();
+        for &b in chunks {
             data.push(f32::from_le_bytes(b));
         }
         tensors.insert(
