@@ -36,8 +36,8 @@ fn suggestion_to_string(suggestion: &Suggestion, original: &str) -> String {
 /// Return `true` when `[start, end)` is a single-letter hyphenated prefix such as
 /// `S-expressions`, `B-tree`, `C-style`, or `N-gram`.
 fn is_hyphenated_single_letter_prefix(source: &[char], start: usize, end: usize) -> bool {
-    let is_single_alpha = end == start.saturating_add(1)
-        && source.get(start).is_some_and(char::is_ascii_alphabetic);
+    let is_single_alpha =
+        end == start.saturating_add(1) && source.get(start).is_some_and(char::is_ascii_alphabetic);
     let followed_by_hyphen_word = source.get(end) == Some(&'-')
         && source
             .get(end.saturating_add(1))
@@ -272,10 +272,8 @@ mod tests {
     #[test]
     fn catches_distributive_quantifier_agreement() {
         let dict = FstDictionary::curated();
-        let doc = Document::new_plain_english(
-            "Each of the modules have its own test suite.",
-            &dict,
-        );
+        let doc =
+            Document::new_plain_english("Each of the modules have its own test suite.", &dict);
         let issues = analyze_grammar(&doc, dict, Dialect::American);
         assert!(
             issues
