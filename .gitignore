@@ -1,0 +1,4 @@
+/target
+/crates/writingwell-wasm/pkg*
+*.elc
+.DS_Store

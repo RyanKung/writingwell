@@ -1,0 +1,14 @@
+[package]
+name = "writingwell-emacs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Native Emacs Dynamic Module for writingwell-core."
+
+[lib]
+name = "writingwell_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+writingwell-core = { path = "../writingwell-core" }

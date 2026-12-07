@@ -1,0 +1,15 @@
+[package]
+name = "writingwell-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "WebAssembly (wasm-bindgen) bindings for writingwell-core."
+
+[lib]
+name = "writingwell_wasm"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "=0.2.121"
+writingwell-core = { path = "../writingwell-core" }
