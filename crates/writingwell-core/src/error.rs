@@ -28,4 +28,8 @@ pub enum WritingWellError {
     /// JSON serialization failed.
     #[error("serialization error: {0}")]
     Serialization(String),
+
+    /// Machine-learning model configuration or weight file was invalid.
+    #[error("model load error: {0}")]
+    ModelLoad(String),
 }

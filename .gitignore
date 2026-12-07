@@ -1,4 +1,6 @@
 /target
 /crates/writingwell-wasm/pkg*
+/models
+training/__pycache__
 *.elc
 .DS_Store

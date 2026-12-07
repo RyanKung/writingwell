@@ -11,6 +11,7 @@ pub mod error;
 pub mod format;
 pub mod grammar;
 pub mod lexical;
+pub mod ml;
 pub mod model;
 pub mod prolog;
 pub mod scoring;
