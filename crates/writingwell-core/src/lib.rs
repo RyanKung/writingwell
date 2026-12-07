@@ -6,6 +6,7 @@
 
 #![deny(missing_docs)]
 
+pub mod continual;
 pub mod discourse;
 pub mod error;
 pub mod format;

@@ -1,8 +1,12 @@
-"""End-to-end multi-task trainer and safetensors exporter for WritingWellMT.
+"""End-to-end multi-task trainer, frozen held-out evaluator, and BCLR exporter.
 
-Trains all 4 heads jointly on one shared Transformer backbone, exports
-`model.safetensors`, `config.json`, and `parity.json` (reference PyTorch
-outputs verified by Rust unit tests for exact numerical parity).
+Trains all 4 heads jointly from fresh weights on one shared Transformer backbone,
+optionally incorporates a BCLR consolidated supervision snapshot (`--extra-json`),
+evaluates on the strictly disjoint frozen held-out split, and exports:
+- `model.safetensors`
+- `config.json`
+- `parity.json` (exact CPU float32 reference outputs verified by Rust unit tests)
+- `eval_report.json` (frozen held-out metrics consumed by BCLR's benchmark gate)
 """
 
 from __future__ import annotations
@@ -24,15 +28,17 @@ from data import (
     NLI_TO_ID,
     PAD_ID,
     Vocab,
-    build_confusable_examples,
-    build_gec_examples,
-    build_nli_examples,
-    build_synonym_examples,
+    build_confusable_splits,
+    build_gec_splits,
+    build_nli_splits,
+    build_synonym_splits,
 )
 from model import WritingWellMT
 
 
-def pad_batch(seqs: list[list[int]], max_len: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+def pad_batch(
+    seqs: list[list[int]], max_len: int, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor]:
     width = min(max_len, max(len(s) for s in seqs))
     ids = torch.full((len(seqs), width), PAD_ID, dtype=torch.long, device=device)
     mask = torch.zeros((len(seqs), width), dtype=torch.long, device=device)
@@ -43,10 +49,132 @@ def pad_batch(seqs: list[list[int]], max_len: int, device: torch.device) -> tupl
     return ids, mask
 
 
+def encode_gec_batch(
+    data: list[tuple[str, dict[int, str]]], vocab: Vocab, max_len: int, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    seqs, labels_list = [], []
+    for text, tag_map in data:
+        ids, _ = vocab.encode_single(text, max_len)
+        labels = [GEC_TAG_TO_ID["KEEP"]] * len(ids)
+        for word_idx, tag in tag_map.items():
+            pos = word_idx + 1  # +1 for [CLS]
+            if pos < len(labels) - 1 and tag in GEC_TAG_TO_ID:
+                labels[pos] = GEC_TAG_TO_ID[tag]
+        seqs.append(ids)
+        labels_list.append(labels)
+    ids_t, mask_t = pad_batch(seqs, max_len, device)
+    y_t = torch.full_like(ids_t, -100)
+    for row, lbls in enumerate(labels_list):
+        y_t[row, : len(lbls)] = torch.tensor(lbls, dtype=torch.long, device=device)
+    return ids_t, mask_t, y_t
+
+
+def encode_conf_batch(
+    data: list[tuple[str, int, str]], vocab: Vocab, max_len: int, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    seqs, pos_list, y_list = [], [], []
+    for text, word_idx, cls_name in data:
+        ids, _ = vocab.encode_single(text, max_len)
+        seqs.append(ids)
+        pos_list.append(min(word_idx + 1, len(ids) - 1))
+        y_list.append(CONFUSABLE_TO_ID[cls_name])
+    ids_t, mask_t = pad_batch(seqs, max_len, device)
+    return (
+        ids_t,
+        mask_t,
+        torch.tensor(pos_list, dtype=torch.long, device=device),
+        torch.tensor(y_list, dtype=torch.long, device=device),
+    )
+
+
+def encode_syn_batch(
+    data: list[tuple[str, int, str, str]], vocab: Vocab, max_len: int, device: torch.device
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+]:
+    c_seqs, c_pos, p_seqs, n_seqs = [], [], [], []
+    for ctx, word_idx, pos_g, neg_g in data:
+        c_ids, _ = vocab.encode_single(ctx, max_len)
+        p_ids, _ = vocab.encode_single(pos_g, max_len)
+        n_ids, _ = vocab.encode_single(neg_g, max_len)
+        c_seqs.append(c_ids)
+        c_pos.append(min(word_idx + 1, len(c_ids) - 1))
+        p_seqs.append(p_ids)
+        n_seqs.append(n_ids)
+    c_ids_t, c_mask_t = pad_batch(c_seqs, max_len, device)
+    p_ids_t, p_mask_t = pad_batch(p_seqs, max_len, device)
+    n_ids_t, n_mask_t = pad_batch(n_seqs, max_len, device)
+    zero_pos = torch.zeros(len(data), dtype=torch.long, device=device)
+    return (
+        c_ids_t,
+        c_mask_t,
+        torch.tensor(c_pos, dtype=torch.long, device=device),
+        p_ids_t,
+        p_mask_t,
+        n_ids_t,
+        n_mask_t,
+        zero_pos,
+    )
+
+
+def encode_nli_batch(
+    data: list[tuple[str, str, str]], vocab: Vocab, max_len: int, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    seqs, y_list = [], []
+    for a, b, lbl in data:
+        seqs.append(vocab.encode_pair(a, b, max_len))
+        y_list.append(NLI_TO_ID[lbl])
+    ids_t, mask_t = pad_batch(seqs, max_len, device)
+    return ids_t, mask_t, torch.tensor(y_list, dtype=torch.long, device=device)
+
+
+def evaluate_all(
+    model: WritingWellMT,
+    gec_batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+    conf_batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
+    syn_batch: tuple[torch.Tensor, ...],
+    nli_batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+) -> dict[str, float]:
+    model.eval()
+    with torch.no_grad():
+        gec_ids, gec_mask, gec_y = gec_batch
+        gec_logits = model.forward_gec(gec_ids, gec_mask)
+        gec_acc = (gec_logits.argmax(-1)[gec_y != -100] == gec_y[gec_y != -100]).float().mean().item()
+
+        conf_ids, conf_mask, conf_pos, conf_y = conf_batch
+        conf_logits = model.forward_confusable(conf_ids, conf_mask)
+        conf_picked = conf_logits[torch.arange(conf_y.size(0), device=conf_y.device), conf_pos]
+        conf_acc = (conf_picked.argmax(-1) == conf_y).float().mean().item()
+
+        c_ids, c_mask, c_pos, p_ids, p_mask, n_ids, n_mask, z_pos = syn_batch
+        v_ctx = model.forward_syn_vec(c_ids, c_mask, c_pos)
+        v_pos = model.forward_syn_vec(p_ids, p_mask, z_pos)
+        v_neg = model.forward_syn_vec(n_ids, n_mask, z_pos)
+        syn_acc = ((v_ctx * v_pos).sum(-1) > (v_ctx * v_neg).sum(-1)).float().mean().item()
+
+        nli_ids, nli_mask, nli_y = nli_batch
+        nli_acc = (model.forward_nli(nli_ids, nli_mask).argmax(-1) == nli_y).float().mean().item()
+
+    return {
+        "gec_acc": round(gec_acc, 4),
+        "confusable_acc": round(conf_acc, 4),
+        "synonym_acc": round(syn_acc, 4),
+        "nli_acc": round(nli_acc, 4),
+    }
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train WritingWellMT and export safetensors.")
+    parser = argparse.ArgumentParser(description="Train WritingWellMT from fresh weights and export safetensors.")
     parser.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("models/multitask-v1"))
-    parser.add_argument("--epochs", type=int, default=120)
+    parser.add_argument("--extra-json", type=pathlib.Path, default=None, help="Optional BCLR consolidated examples JSON")
+    parser.add_argument("--epochs", type=int, default=160)
     parser.add_argument("--lr", type=float, default=3e-3)
     parser.add_argument("--d-model", type=int, default=128)
     parser.add_argument("--n-heads", type=int, default=4)
@@ -64,19 +192,33 @@ def main() -> None:
     )
     print(f"Training WritingWellMT on device={device}")
 
-    gec_data = build_gec_examples()
-    conf_data = build_confusable_examples()
-    syn_data = build_synonym_examples()
-    nli_data = build_nli_examples()
+    gec_train, gec_eval = build_gec_splits()
+    conf_train, conf_eval = build_confusable_splits()
+    syn_train, syn_eval = build_synonym_splits()
+    nli_train, nli_eval = build_nli_splits()
 
+    # Optional BCLR slow-path consolidated supervision snapshot (never mutates held_out).
+    if args.extra_json is not None and args.extra_json.exists():
+        extra = json.loads(args.extra_json.read_text())
+        for item in extra.get("confusable", []):
+            conf_train.append((item["text"], int(item["word_idx"]), item["label"]))
+        for item in extra.get("nli", []):
+            nli_train.append((item["premise"], item["hypothesis"], item["label"]))
+        for item in extra.get("gec", []):
+            gec_train.append((item["text"], {int(k): v for k, v in item["tags"].items()}))
+
+    # Build vocabulary strictly from training data (no held-out leakage).
     corpus: list[str] = (
-        [s for s, _ in gec_data]
-        + [s for s, _, _ in conf_data]
-        + [x for s, _, p, n in syn_data for x in (s, p, n)]
-        + [x for a, b, _ in nli_data for x in (a, b)]
+        [s for s, _ in gec_train]
+        + [s for s, _, _ in conf_train]
+        + [x for s, _, p, n in syn_train for x in (s, p, n)]
+        + [x for a, b, _ in nli_train for x in (a, b)]
     )
     vocab = Vocab.build(corpus)
-    print(f"Vocab size: {len(vocab.token_to_id)}")
+    print(
+        f"Vocab={len(vocab.token_to_id)} | Train sizes: "
+        f"gec={len(gec_train)} conf={len(conf_train)} syn={len(syn_train)} nli={len(nli_train)}"
+    )
 
     model = WritingWellMT(
         vocab_size=len(vocab.token_to_id),
@@ -91,109 +233,53 @@ def main() -> None:
         num_nli=len(NLI_LABELS),
     ).to(device)
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-2)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=2e-2)
 
-    # Pre-encode all 4 task batches.
-    gec_seqs, gec_labels = [], []
-    for text, tag_map in gec_data:
-        ids, _ = vocab.encode_single(text, args.max_len)
-        labels = [GEC_TAG_TO_ID["KEEP"]] * len(ids)
-        for word_idx, tag in tag_map.items():
-            pos = word_idx + 1  # +1 for [CLS]
-            if pos < len(labels) - 1:
-                labels[pos] = GEC_TAG_TO_ID[tag]
-        gec_seqs.append(ids)
-        gec_labels.append(labels)
+    tr_gec = encode_gec_batch(gec_train, vocab, args.max_len, device)
+    tr_conf = encode_conf_batch(conf_train, vocab, args.max_len, device)
+    tr_syn = encode_syn_batch(syn_train, vocab, args.max_len, device)
+    tr_nli = encode_nli_batch(nli_train, vocab, args.max_len, device)
 
-    conf_seqs, conf_pos, conf_y = [], [], []
-    for text, word_idx, cls_name in conf_data:
-        ids, _ = vocab.encode_single(text, args.max_len)
-        conf_seqs.append(ids)
-        conf_pos.append(word_idx + 1)
-        conf_y.append(CONFUSABLE_TO_ID[cls_name])
-
-    syn_ctx_seqs, syn_ctx_pos, syn_pos_seqs, syn_neg_seqs = [], [], [], []
-    for ctx, word_idx, pos_g, neg_g in syn_data:
-        c_ids, _ = vocab.encode_single(ctx, args.max_len)
-        p_ids, _ = vocab.encode_single(pos_g, args.max_len)
-        n_ids, _ = vocab.encode_single(neg_g, args.max_len)
-        syn_ctx_seqs.append(c_ids)
-        syn_ctx_pos.append(word_idx + 1)
-        syn_pos_seqs.append(p_ids)
-        syn_neg_seqs.append(n_ids)
-
-    nli_seqs, nli_y = [], []
-    for a, b, lbl in nli_data:
-        nli_seqs.append(vocab.encode_pair(a, b, args.max_len))
-        nli_y.append(NLI_TO_ID[lbl])
-
-    gec_ids, gec_mask = pad_batch(gec_seqs, args.max_len, device)
-    gec_y_t = torch.full_like(gec_ids, -100)
-    for row, lbls in enumerate(gec_labels):
-        gec_y_t[row, : len(lbls)] = torch.tensor(lbls, dtype=torch.long, device=device)
-
-    conf_ids, conf_mask = pad_batch(conf_seqs, args.max_len, device)
-    conf_pos_t = torch.tensor(conf_pos, dtype=torch.long, device=device)
-    conf_y_t = torch.tensor(conf_y, dtype=torch.long, device=device)
-
-    syn_c_ids, syn_c_mask = pad_batch(syn_ctx_seqs, args.max_len, device)
-    syn_c_pos_t = torch.tensor(syn_ctx_pos, dtype=torch.long, device=device)
-    syn_p_ids, syn_p_mask = pad_batch(syn_pos_seqs, args.max_len, device)
-    syn_n_ids, syn_n_mask = pad_batch(syn_neg_seqs, args.max_len, device)
-    zero_pos = torch.zeros(len(syn_data), dtype=torch.long, device=device)
-
-    nli_ids, nli_mask = pad_batch(nli_seqs, args.max_len, device)
-    nli_y_t = torch.tensor(nli_y, dtype=torch.long, device=device)
+    ev_gec = encode_gec_batch(gec_eval, vocab, args.max_len, device)
+    ev_conf = encode_conf_batch(conf_eval, vocab, args.max_len, device)
+    ev_syn = encode_syn_batch(syn_eval, vocab, args.max_len, device)
+    ev_nli = encode_nli_batch(nli_eval, vocab, args.max_len, device)
 
     model.train()
     for epoch in range(1, args.epochs + 1):
         optimizer.zero_grad()
 
-        # 1. GEC token tagging loss
-        gec_logits = model.forward_gec(gec_ids, gec_mask)
-        loss_gec = F.cross_entropy(gec_logits.view(-1, len(GEC_TAGS)), gec_y_t.view(-1), ignore_index=-100)
+        gec_logits = model.forward_gec(tr_gec[0], tr_gec[1])
+        loss_gec = F.cross_entropy(gec_logits.view(-1, len(GEC_TAGS)), tr_gec[2].view(-1), ignore_index=-100)
 
-        # 2. Confusable disambiguation loss
-        conf_logits = model.forward_confusable(conf_ids, conf_mask)
-        conf_picked = conf_logits[torch.arange(len(conf_data), device=device), conf_pos_t]
-        loss_conf = F.cross_entropy(conf_picked, conf_y_t)
+        conf_logits = model.forward_confusable(tr_conf[0], tr_conf[1])
+        conf_picked = conf_logits[torch.arange(tr_conf[3].size(0), device=device), tr_conf[2]]
+        loss_conf = F.cross_entropy(conf_picked, tr_conf[3])
 
-        # 3. Contextual synonym contrastive loss
-        v_ctx = model.forward_syn_vec(syn_c_ids, syn_c_mask, syn_c_pos_t)
-        v_pos = model.forward_syn_vec(syn_p_ids, syn_p_mask, zero_pos)
-        v_neg = model.forward_syn_vec(syn_n_ids, syn_n_mask, zero_pos)
-        sim_pos = (v_ctx * v_pos).sum(dim=-1)
-        sim_neg = (v_ctx * v_neg).sum(dim=-1)
-        loss_syn = F.relu(0.4 - sim_pos + sim_neg).mean()
+        v_ctx = model.forward_syn_vec(tr_syn[0], tr_syn[1], tr_syn[2])
+        v_pos = model.forward_syn_vec(tr_syn[3], tr_syn[4], tr_syn[7])
+        v_neg = model.forward_syn_vec(tr_syn[5], tr_syn[6], tr_syn[7])
+        loss_syn = F.relu(0.4 - (v_ctx * v_pos).sum(dim=-1) + (v_ctx * v_neg).sum(dim=-1)).mean()
 
-        # 4. NLI / coherence loss
-        nli_logits = model.forward_nli(nli_ids, nli_mask)
-        loss_nli = F.cross_entropy(nli_logits, nli_y_t)
+        nli_logits = model.forward_nli(tr_nli[0], tr_nli[1])
+        loss_nli = F.cross_entropy(nli_logits, tr_nli[2])
 
         loss = loss_gec + loss_conf + loss_syn + loss_nli
         loss.backward()
         optimizer.step()
 
-        if epoch in (1, 30, 60, args.epochs):
+        if epoch in (1, 40, 80, args.epochs):
             print(
                 f"epoch={epoch:3d} total={loss.item():.4f} "
                 f"gec={loss_gec.item():.4f} conf={loss_conf.item():.4f} "
                 f"syn={loss_syn.item():.4f} nli={loss_nli.item():.4f}"
             )
 
-    # Evaluate on training bootstrap set (sanity check).
-    model.eval()
-    with torch.no_grad():
-        gec_acc = (gec_logits.argmax(-1)[gec_y_t != -100] == gec_y_t[gec_y_t != -100]).float().mean().item()
-        conf_acc = (model.forward_confusable(conf_ids, conf_mask)[torch.arange(len(conf_data), device=device), conf_pos_t].argmax(-1) == conf_y_t).float().mean().item()
-        v_ctx = model.forward_syn_vec(syn_c_ids, syn_c_mask, syn_c_pos_t)
-        v_pos = model.forward_syn_vec(syn_p_ids, syn_p_mask, zero_pos)
-        v_neg = model.forward_syn_vec(syn_n_ids, syn_n_mask, zero_pos)
-        syn_acc = ((v_ctx * v_pos).sum(-1) > (v_ctx * v_neg).sum(-1)).float().mean().item()
-        nli_acc = (model.forward_nli(nli_ids, nli_mask).argmax(-1) == nli_y_t).float().mean().item()
-        print(f"Final accuracies: gec={gec_acc:.1%} conf={conf_acc:.1%} syn={syn_acc:.1%} nli={nli_acc:.1%}")
+    train_metrics = evaluate_all(model, tr_gec, tr_conf, tr_syn, tr_nli)
+    held_out_metrics = evaluate_all(model, ev_gec, ev_conf, ev_syn, ev_nli)
+    print(f"Train accuracies:    {train_metrics}")
+    print(f"Held-out accuracies: {held_out_metrics}")
 
-    # Export safetensors + config.json + parity.json on CPU float32.
     args.out_dir.mkdir(parents=True, exist_ok=True)
     cpu_model = model.to("cpu").eval()
     state = {k: v.contiguous().float() for k, v in cpu_model.state_dict().items()}
@@ -213,8 +299,10 @@ def main() -> None:
         "vocab": vocab.token_to_id,
     }
     (args.out_dir / "config.json").write_text(json.dumps(config, indent=2))
+    (args.out_dir / "eval_report.json").write_text(
+        json.dumps({"train": train_metrics, "held_out": held_out_metrics}, indent=2)
+    )
 
-    # Dump exact reference outputs for Rust numerical parity test.
     with torch.no_grad():
         s_ids, _ = vocab.encode_single("He go to school every morning.", args.max_len)
         s_t = torch.tensor([s_ids], dtype=torch.long)

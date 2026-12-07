@@ -32,4 +32,8 @@ pub enum WritingWellError {
     /// Machine-learning model configuration or weight file was invalid.
     #[error("model load error: {0}")]
     ModelLoad(String),
+
+    /// Bounded continual learning runtime rejected an event or invariant.
+    #[error("continual learning error: {0}")]
+    Continual(#[from] bclr::BclrError),
 }

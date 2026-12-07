@@ -7,6 +7,7 @@ authors.workspace = true
 description = "Zero-LLM English writing analyzer: lexical, grammar, syntax, discourse, Prolog logic gaps, and scoring."
 
 [dependencies]
+bclr = { git = "https://github.com/ZeroProphet/bclr", rev = "35ee0b5" }
 flate2 = "1"
 harper-core.workspace = true
 serde.workspace = true
