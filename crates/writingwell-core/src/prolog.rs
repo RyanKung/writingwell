@@ -691,6 +691,8 @@ const SCRYER_ISO_DIRECTIVES: &str = r#"
 :- discontiguous(anaphora/2).
 :- discontiguous(semantic_link/2).
 :- discontiguous(antonym_link/2).
+:- discontiguous(has_premise_link/1).
+:- discontiguous(has_contrast_signal/2).
 :- discontiguous(logic_gap/3).
 :- dynamic(sentence/3).
 :- dynamic(prev_sentence/2).
@@ -700,6 +702,8 @@ const SCRYER_ISO_DIRECTIVES: &str = r#"
 :- dynamic(anaphora/2).
 :- dynamic(semantic_link/2).
 :- dynamic(antonym_link/2).
+:- dynamic(has_premise_link/1).
+:- dynamic(has_contrast_signal/2).
 :- dynamic(logic_gap/3).
 "#;
 
