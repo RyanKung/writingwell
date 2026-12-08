@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use harper_core::linting::{LintGroup, LintKind, Linter, Suggestion};
-use harper_core::spell::FstDictionary;
+use harper_core::spell::{Dictionary, FstDictionary};
 use harper_core::{Dialect, Document};
 
 use crate::model::{IssueKind, WritingIssue};
@@ -186,13 +186,79 @@ fn check_distributive_agreement(source: &[char]) -> Vec<WritingIssue> {
     out
 }
 
+/// Return `true` when `span` is a CamelCase/PascalCase identifier composed of
+/// two or more dictionary words (e.g., `WritingWell`, `WordNet`, `TreeSitter`).
+fn is_camelcase_compound(span: &str, dictionary: &FstDictionary) -> bool {
+    if span.len() < 4 || !span.chars().all(|c| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    let bytes = span.as_bytes();
+    let mut segments: Vec<&str> = Vec::new();
+    let mut start = 0usize;
+
+    for i in 1..bytes.len() {
+        let prev_lower = bytes
+            .get(i.saturating_sub(1))
+            .is_some_and(u8::is_ascii_lowercase);
+        let curr_upper = bytes.get(i).is_some_and(u8::is_ascii_uppercase);
+        if prev_lower && curr_upper {
+            if let Some(seg) = span.get(start..i) {
+                segments.push(seg);
+            }
+            start = i;
+        }
+    }
+    if let Some(tail) = span.get(start..) {
+        segments.push(tail);
+    }
+
+    segments.len() >= 2
+        && segments
+            .iter()
+            .all(|seg| seg.len() >= 2 && dictionary.contains_word_str(&seg.to_ascii_lowercase()))
+}
+
+/// If `span` is a closed compound of two valid dictionary words (each >= 3 chars),
+/// return the most balanced space-separated split (e.g., `"Writingwell"` -> `"Writing well"`).
+fn split_closed_compound(span: &str, dictionary: &FstDictionary) -> Option<String> {
+    if span.len() < 6 || !span.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let len = span.len();
+    let mid = len / 2;
+    let mut best: Option<(usize, String)> = None;
+
+    for split_at in 3..=len.saturating_sub(3) {
+        let Some(left) = span.get(..split_at) else {
+            continue;
+        };
+        let Some(right) = span.get(split_at..) else {
+            continue;
+        };
+        if dictionary.contains_word_str(&left.to_ascii_lowercase())
+            && dictionary.contains_word_str(&right.to_ascii_lowercase())
+        {
+            let distance = split_at.abs_diff(mid);
+            let candidate = format!("{left} {right}");
+            let is_better = best
+                .as_ref()
+                .is_none_or(|(best_dist, _)| distance < *best_dist);
+            if is_better {
+                best = Some((distance, candidate));
+            }
+        }
+    }
+
+    best.map(|(_, s)| s)
+}
+
 /// Run Harper's curated English linter group over `doc` and return structured issues.
 pub fn analyze_grammar(
     doc: &Document,
     dictionary: Arc<FstDictionary>,
     dialect: Dialect,
 ) -> Vec<WritingIssue> {
-    let mut linter = LintGroup::new_curated(dictionary, dialect);
+    let mut linter = LintGroup::new_curated(Arc::clone(&dictionary), dialect);
     let lints = linter.lint(doc);
     let source = doc.get_source();
 
@@ -206,12 +272,26 @@ pub fn analyze_grammar(
                 return None;
             }
             let span = lint.get_str(source);
-            let fixes: Vec<String> = lint
+            if lint.lint_kind == LintKind::Spelling
+                && is_camelcase_compound(&span, dictionary.as_ref())
+            {
+                return None;
+            }
+
+            let mut fixes: Vec<String> = lint
                 .suggestions
                 .iter()
                 .map(|s| suggestion_to_string(s, &span))
                 .take(5)
                 .collect();
+
+            if lint.lint_kind == LintKind::Spelling
+                && let Some(split_fix) = split_closed_compound(&span, dictionary.as_ref())
+            {
+                fixes.retain(|f| f != &split_fix);
+                fixes.insert(0, split_fix);
+                fixes.truncate(5);
+            }
 
             let message = if kind == IssueKind::Word {
                 if let Some(first_fix) = fixes.first()
@@ -280,6 +360,38 @@ mod tests {
                 .iter()
                 .any(|i| i.kind == IssueKind::Syntax && i.span == "have" && i.fixes == vec!["has"]),
             "expected 'have' -> 'has' issue, got: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn ignores_camelcase_dictionary_compounds() {
+        let dict = FstDictionary::curated();
+        let doc = Document::new_plain_english(
+            "WritingWell uses WordNet for lexical lookup, while WritngWell is misspelled.",
+            &dict,
+        );
+        let issues = analyze_grammar(&doc, dict, Dialect::American);
+        assert!(
+            !issues
+                .iter()
+                .any(|i| i.span == "WritingWell" || i.span == "WordNet"),
+            "CamelCase dictionary compounds should not be flagged: {issues:?}"
+        );
+        assert!(
+            issues.iter().any(|i| i.span == "WritngWell"),
+            "misspelled CamelCase word should still be flagged: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn suggests_space_split_for_closed_compound_words() {
+        let dict = FstDictionary::curated();
+        let doc = Document::new_plain_english("Writingwell improves prose.", &dict);
+        let issues = analyze_grammar(&doc, dict, Dialect::American);
+        let issue = issues.iter().find(|i| i.span == "Writingwell");
+        assert!(
+            issue.and_then(|i| i.fixes.first()).map(String::as_str) == Some("Writing well"),
+            "expected 'Writing well' as top fix for 'Writingwell', got: {issues:?}"
         );
     }
 }
