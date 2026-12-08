@@ -1,82 +1,53 @@
 # writingwell
 
-Lightweight, zero-LLM English writing analyzer in pure Rust with C ABI FFI, a native GNU Emacs Dynamic Module, WebAssembly bindings, an embedded Prolog logic-gap engine, a pure-Rust multi-task Transformer (`ml.rs`), and bounded continual learning (`continual.rs`, powered by [`ZeroProphet/bclr`](https://github.com/ZeroProphet/bclr)).
+Zero-LLM English writing analyzer in pure Rust with embedded WordNet (63k lemmas), Harper grammar linting, an embedded [Scryer Prolog](https://codeberg.org/mthom/scryer-prolog) WAM logic-gap engine, a pure-Rust multi-task Transformer (`ml.rs`), bounded continual learning (`continual.rs`, powered by [`ZeroProphet/bclr`](https://github.com/ZeroProphet/bclr)), C ABI FFI, a native GNU Emacs Dynamic Module, and WebAssembly bindings.
 
 ## Architecture
 
 ```mermaid
-flowchart TD
-    subgraph Hosts["Thin Host Bindings"]
-        EMACS["writingwell-emacs<br/>GNU Emacs Dynamic Module"]
-        CLI["writingwell-cli<br/>CLI Binary"]
-        FFI["writingwell-ffi<br/>C ABI (.dylib / .so / .a)"]
-        WASM["writingwell-wasm<br/>WebAssembly (Browser / Workers / Node)"]
+flowchart LR
+    Hosts["Hosts<br/>CLI · C FFI · Emacs · Wasm"] --> Engine["writingwell_core::Engine"]
+
+    subgraph Core["Deterministic Core & Local Adaptation"]
+        direction TB
+        Sym["Symbolic Pipeline<br/>WordNet · Harper · Syntax · Discourse"]
+        Prolog["Scryer Prolog WAM<br/>ISO Prolog Logic-Gap Rules"]
+        ML["Multi-Task Transformer (ml.rs)<br/>GEC · Confusable · Synonym · NLI"]
+        BCLR["BCLR (continual.rs)<br/>Quarantine · Episodic · Gate · Rollback"]
+        Sym --> Prolog
+        ML -. "NLI" .-> Prolog
+        BCLR -. "FP filter / swap" .-> ML
     end
 
-    Hosts --> ENGINE["writingwell::Engine"]
-
-    subgraph Symbolic["Deterministic Symbolic Pipeline"]
-        LEX["lexical.rs & thesaurus.rs<br/>Harper FST Dictionary & Synonyms"]
-        GRAM["grammar.rs<br/>Grammar, Agreement & Span Merge"]
-        SYN["syntax.rs & discourse.rs<br/>SVO Propositions, Anaphora & Cohesion"]
-        PROLOG["prolog.rs<br/>Embedded Prolog Logic-Gap Engine"]
-        LEX --> GRAM --> SYN --> PROLOG
-    end
-
-    subgraph Neural["Pure-Rust Multi-Task Neural Layer (ml.rs)"]
-        ENC["Shared Pre-Norm Transformer<br/>safetensors F32, zero ML deps"]
-        H1["GEC Edit Tagger"]
-        H2["Confusable Disambiguator"]
-        H3["Contextual Synonym Reranker"]
-        H4["Sentence-Pair NLI"]
-        ENC --> H1 & H2 & H3 & H4
-    end
-
-    subgraph BCLR["Bounded Continual Learning (continual.rs -> ZeroProphet/bclr)"]
-        SAN["WritingWellSanitizer & FrozenWritingBenchmark"]
-        LEDGER["QuarantineLedger<br/>Join-Semilattice (Consistent | Conflicted)"]
-        EPISODIC["Fast Path: EpisodicStore<br/>Instant Override & FP Suppression"]
-        SLOW["Slow Path: Idle Fresh-Weight Retrain<br/>Frozen Gate & Circuit-Breaker Rollback"]
-        SAN --> LEDGER --> EPISODIC
-        LEDGER --> SLOW
-    end
-
-    ENGINE --> Symbolic
-    ENGINE --> Neural
-    ENGINE --> BCLR
-    EPISODIC -. "instant FP filter & overrides" .-> ENGINE
-    H2 -. "confusable issues" .-> ENGINE
-    H3 -. "synonym reranking" .-> ENGINE
-    H4 -. "semantic contradictions" .-> PROLOG
-    SLOW -. "verified safetensors swap" .-> ENC
-
-    ENGINE --> OUT["scoring.rs & format.rs<br/>Multi-Dimensional Score · S-exp / JSON"]
+    Engine --> Sym & ML & BCLR
+    Prolog --> Out["Scoring & Format<br/>CEFR · S-exp / JSON"]
+    ML --> Out
 ```
 
 ## Capabilities
 
-1. **Lexical analysis**: Curated English dictionary spellchecking (`harper-core`), context-aware synonym and definition lookup, vocabulary diversity (TTR), advanced vocabulary ratio, and overused-word detection.
+1. **Lexical analysis**: Curated English dictionary spellchecking (`harper-core`), embedded WordNet context-aware synonym and definition lookup, vocabulary diversity (TTR), advanced vocabulary ratio, and overused-word detection.
 2. **Grammar checking**: Curated English grammar, agreement, punctuation, redundancy, and usage rules (`harper-core`).
 3. **Syntax analysis**: Paragraph/sentence segmentation, POS tagging, shallow SVO proposition extraction with polarity, clause depth, passive voice ratio, and Flesch-Kincaid grade level.
 4. **Paragraph & discourse analysis**: Explicit discourse connectors (`cause`, `effect`, `contrast`, `condition`, `example`, `addition`), sentence-initial anaphora tracking, and synonym/antonym cohesion links.
-5. **Embedded Prolog logic-gap engine**: Converts extracted syntax and discourse facts into standard Prolog (`sentence/3`, `prev_sentence/2`, `has_entity/2`, `claim/5`, `connector/3`, `anaphora/2`, `semantic_link/2`, `antonym_link/2`) and runs SLD-resolution Horn-clause rules to infer:
+5. **Embedded Scryer Prolog logic-gap engine**: Converts extracted syntax and discourse facts into standard ISO Prolog (`sentence/3`, `prev_sentence/2`, `has_entity/2`, `claim/5`, `connector/3`, `anaphora/2`, `semantic_link/2`, `antonym_link/2`) and evaluates declarative rules on a thread-local [Scryer Prolog](https://codeberg.org/mthom/scryer-prolog) WAM (`library(lists)` preloaded) to infer:
    - `unsupported_conclusion`
    - `broken_contrast`
    - `dangling_reference`
    - `topic_drift`
    - `direct_contradiction`
    - `unanchored_example`
-   Also supports exporting standalone `.pl` programs and loading custom rules.
+   Also supports exporting standalone `.pl` programs and loading custom ISO Prolog rules (including `findall/3`, `length/2`, and arithmetic comparisons).
 6. **Multi-dimensional scoring**: Outputs 0 to 100 scores across `lexical`, `grammar`, `syntax`, `logic`, `overall`, and an estimated CEFR band (`A1` to `C2`).
 
 ## Workspace Crates
 
-- `crates/core`: Pure Rust library.
-- `crates/ffi`: C ABI shared/static library (`libwritingwell.dylib` / `.so` / `.a`) with header [writingwell.h](crates/ffi/include/writingwell.h).
-- `crates/emacs`: Native GNU Emacs 25+ Dynamic Module (`libwritingwell_native.dylib` / `.so`) providing `writingwell-native`.
-- `crates/wasm`: WebAssembly (`wasm-bindgen`) library for browsers, Cloudflare Workers, and Node.js.
-- `crates/cli`: CLI binary (`writingwell`).
-- `paper/`: Technical paper ([main.pdf](paper/main.pdf), [main.tex](paper/main.tex)).
+- [`crates/core`](crates/core/README.md) (`writingwell-core`): Pure Rust analysis library.
+- [`crates/ffi`](crates/ffi/README.md) (`writingwell-ffi`): C ABI shared/static library (`libwritingwell.dylib` / `.so` / `.a`) with header [writingwell.h](crates/ffi/include/writingwell.h).
+- [`crates/emacs`](crates/emacs/README.md) (`writingwell-emacs`): Native GNU Emacs 25+ Dynamic Module (`libwritingwell_native.dylib` / `.so`) providing `writingwell-native`.
+- [`crates/wasm`](crates/wasm/README.md) (`writingwell-wasm`): WebAssembly (`wasm-bindgen`) library for browsers, Cloudflare Workers, and Node.js.
+- [`crates/cli`](crates/cli/README.md) (`writingwell-cli`): CLI binary (`writingwell`).
+- `paper/`: Technical report ([main.pdf](paper/main.pdf), [main.tex](paper/main.tex)).
 
 ## Build & Verify
 
@@ -89,29 +60,9 @@ make test-emacs   # smoke-test Emacs (module-load ...) directly
 make test-wasm    # build and smoke-test WASM in Node.js
 ```
 
-## WebAssembly Usage
+## Benchmarks
 
-```js
-import init, { analyze, score, synonyms, exportProlog, WritingWellEngine } from "./pkg-web/writingwell_wasm.js";
-
-await init();
-const sexp = analyze("The systm reduces latency. Therefore, bicycles are blue.", "sexp");
-const json = JSON.parse(analyze("Caching reduces latency significantly.", "json"));
-const syn  = JSON.parse(synonyms("improve", "We can improve latency.", 5, "json"));
-const pl   = exportProlog("Caching reduces latency. Caching does not reduce latency.");
-```
-
-## Emacs Usage
-
-```elisp
-(module-load "/path/to/writingwell/target/release/libwritingwell_native.dylib")
-(writingwell-native-analyze "The systm reduces latency. Therefore, bicycles are blue.")
-(writingwell-native-synonyms "improve" "We can improve latency with caching.")
-(writingwell-native-score "Caching reduces latency significantly.")
-(writingwell-native-export-prolog "Caching reduces latency. Caching does not reduce latency.")
-```
-
-## Benchmark (vs. LLMs)
+### 1. Proofreading vs. LLMs
 
 Measured on the 18-sentence labeled proofreading suite from `lispm-writtingwell` (`bench/dataset.eld`: spelling/gibberish, grammar/agreement/article/duplication, mixed errors, and 6 clean negative controls) using the same deterministic S-expression schema (`temperature = 0` for all LLMs; determinism measured as byte-identical output across repeated runs on the first 5 sentences):
 
@@ -127,3 +78,15 @@ Measured on the 18-sentence labeled proofreading suite from `lispm-writtingwell`
 Notes:
 - `writingwell` matches the highest F1 (97.0%) and 0.0% clean-sentence FPR on this suite while running 300x to 800x faster at p50 with 0 tokens and 100% byte-level determinism.
 - `deepseek-3.2` did not report token usage fields on the tested gateway.
+
+### 2. Long-Document Prolog Scaling (Scryer Prolog vs. Previous SLD Engine)
+
+Pure Prolog inference latency (release build) across multi-paragraph documents from 10 to 400 sentences. Scryer Prolog's WAM indexing scales linearly in `O(n)` while the previous hand-written SLD engine degraded quadratically and hit its 20,000-step cap at 200 sentences:
+
+| Sentences | Facts | Previous SLD Engine | Scryer Prolog WAM | Speedup |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 | 105 | 32.60 ms | 4.60 ms | 7.1x |
+| 50 | 1,040 | 2,454.88 ms | 27.92 ms | 87.9x |
+| 100 | 2,179 | 10,354.71 ms | 55.87 ms | 185.3x |
+| 200 | 4,687 | 20,117.03 ms (hit 20k step limit) | 107.07 ms | >188x |
+| 400 | 9,409 | 36,030.43 ms (hit 20k step limit) | 210.43 ms | >171x |
