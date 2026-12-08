@@ -19,11 +19,11 @@ has_premise_link(S) :-
 has_premise_link(S) :-
     anaphora(S, _).
 
-logic_gap(S, unsupported_conclusion, 'Conclusion connector without preceding premise') :-
+logic_gap(S, unsupported_conclusion, "Conclusion connector without preceding premise") :-
     connector(S, effect, _),
     \+ prev_sentence(_, S).
 
-logic_gap(S, unsupported_conclusion, 'Conclusion has no semantic link to prior premise') :-
+logic_gap(S, unsupported_conclusion, "Conclusion has no semantic link to prior premise") :-
     connector(S, effect, _),
     prev_sentence(_, S),
     \+ has_premise_link(S).
@@ -40,7 +40,7 @@ has_contrast_signal(Prev, S) :-
     claim(S, Subj2, _, _, _),
     Subj1 \= Subj2.
 
-logic_gap(S, broken_contrast, 'Contrast connector without polarity flip, antonym, or subject shift') :-
+logic_gap(S, broken_contrast, "Contrast connector without polarity flip, antonym, or subject shift") :-
     connector(S, contrast, _),
     prev_sentence(Prev, S),
     claim(Prev, _, _, _, _),
@@ -48,17 +48,17 @@ logic_gap(S, broken_contrast, 'Contrast connector without polarity flip, antonym
     \+ has_contrast_signal(Prev, S).
 
 % 3. Dangling reference
-logic_gap(S, dangling_reference, 'Sentence-initial reference lacks a prior sentence antecedent') :-
+logic_gap(S, dangling_reference, "Sentence-initial reference lacks a prior sentence antecedent") :-
     anaphora(S, _),
     \+ prev_sentence(_, S).
 
-logic_gap(S, dangling_reference, 'Sentence-initial reference has no entity in prior sentence') :-
+logic_gap(S, dangling_reference, "Sentence-initial reference has no entity in prior sentence") :-
     anaphora(S, _),
     prev_sentence(Prev, S),
     \+ has_entity(Prev, _).
 
 % 4. Topic drift
-logic_gap(S, topic_drift, 'Abrupt topic shift with neither shared concepts nor transition marker') :-
+logic_gap(S, topic_drift, "Abrupt topic shift with neither shared concepts nor transition marker") :-
     prev_sentence(Prev, S),
     has_entity(Prev, _),
     has_entity(S, _),
@@ -68,7 +68,7 @@ logic_gap(S, topic_drift, 'Abrupt topic shift with neither shared concepts nor t
     \+ anaphora(S, _).
 
 % 5. Direct contradiction
-logic_gap(S2, direct_contradiction, 'Direct contradiction of an earlier claim without contrast marker') :-
+logic_gap(S2, direct_contradiction, "Direct contradiction of an earlier claim without contrast marker") :-
     sentence(S1, Para, _),
     sentence(S2, Para, _),
     S1 \= S2,
@@ -78,7 +78,7 @@ logic_gap(S2, direct_contradiction, 'Direct contradiction of an earlier claim wi
     \+ connector(S2, condition, _).
 
 % 6. Unanchored example
-logic_gap(S, unanchored_example, 'Example marker appears without a preceding claim') :-
+logic_gap(S, unanchored_example, "Example marker appears without a preceding claim") :-
     connector(S, example, _),
     \+ prev_sentence(_, S).
 "#;
@@ -351,7 +351,7 @@ mod tests {
         let syntax = analyze_syntax(text, dict.as_ref());
         let discourse = analyze_discourse(&syntax);
         let custom_rule = r#"
-logic_gap(S, repeated_claim, 'Paragraph repeats the same subject-verb claim at least 3 times') :-
+logic_gap(S, repeated_claim, "Paragraph repeats the same subject-verb claim at least 3 times") :-
     sentence(S, Para, pos1),
     claim(S, Subj, Verb, _, _),
     findall(Sx, (sentence(Sx, Para, _), claim(Sx, Subj, Verb, _, _)), Matches),

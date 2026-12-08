@@ -137,17 +137,17 @@ has_premise_link(S) :- semantic_link(_, S).
 has_premise_link(S) :- anaphora(S, _).
 
 logic_gap(S, unsupported_conclusion,
-  'Conclusion has no semantic link to prior premise') :-
+  "Conclusion has no semantic link to prior premise") :-
     connector(S, effect, _),
     prev_sentence(_, S),
     \+ has_premise_link(S).
 
 logic_gap(S, dangling_reference,
-  'Sentence-initial reference lacks prior antecedent') :-
+  "Sentence-initial reference lacks prior antecedent") :-
     anaphora(S, _), \+ prev_sentence(_, S).
 
 logic_gap(S2, direct_contradiction,
-  'Direct contradiction without contrast marker') :-
+  "Direct contradiction without contrast marker") :-
     sentence(S1, Para, _), sentence(S2, Para, _),
     S1 \= S2,
     claim(S1, Subj, Verb, Obj, pos),
