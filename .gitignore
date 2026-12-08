@@ -1,5 +1,5 @@
 /target
-/crates/writingwell-wasm/pkg*
+/crates/wasm/pkg*
 /models
 training/__pycache__
 *.elc

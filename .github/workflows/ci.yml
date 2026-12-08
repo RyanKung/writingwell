@@ -39,7 +39,7 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace
       - name: Run accuracy & coverage eval
-        run: cargo run --release -p writingwell --example eval_accuracy
+        run: cargo run --release -p writingwell-core --example eval_accuracy
 
   python-lint:
     name: Python Strict Lint & Typecheck
@@ -94,10 +94,10 @@ jobs:
           OUTDIR="target/${{ matrix.target }}/release"
           cp "$OUTDIR/libwritingwell.${{ matrix.dynext }}" "$STAGE/lib/"
           cp "$OUTDIR/libwritingwell.a" "$STAGE/lib/"
-          cp "crates/writingwell-ffi/include/writingwell.h" "$STAGE/include/"
+          cp "crates/ffi/include/writingwell.h" "$STAGE/include/"
           cp "$OUTDIR/libwritingwell_native.${{ matrix.dynext }}" "$STAGE/emacs/"
           cp "$OUTDIR/writingwell" "$STAGE/bin/"
-          cp LICENSE README.md crates/writingwell/data/WORDNET_LICENSE.txt "$STAGE/"
+          cp LICENSE README.md crates/core/data/WORDNET_LICENSE.txt "$STAGE/"
           tar -C dist -czf "dist/writingwell-${{ matrix.target }}.tar.gz" "writingwell-${{ matrix.target }}"
       - name: Package Windows artifacts
         if: matrix.archive == 'zip'
@@ -109,10 +109,10 @@ jobs:
           Copy-Item "$outdir/writingwell.dll" "$stage/lib/"
           Copy-Item "$outdir/writingwell.dll.lib" "$stage/lib/"
           Copy-Item "$outdir/writingwell.lib" "$stage/lib/"
-          Copy-Item "crates/writingwell-ffi/include/writingwell.h" "$stage/include/"
+          Copy-Item "crates/ffi/include/writingwell.h" "$stage/include/"
           Copy-Item "$outdir/writingwell_native.dll" "$stage/emacs/"
           Copy-Item "$outdir/writingwell.exe" "$stage/bin/"
-          Copy-Item "LICENSE","README.md","crates/writingwell/data/WORDNET_LICENSE.txt" "$stage/"
+          Copy-Item "LICENSE","README.md","crates/core/data/WORDNET_LICENSE.txt" "$stage/"
           Compress-Archive -Path $stage -DestinationPath "dist/writingwell-${{ matrix.target }}.zip" -Force
       - name: Upload native package artifact
         uses: actions/upload-artifact@v4
@@ -138,13 +138,13 @@ jobs:
           tool: wasm-pack,wasm-bindgen-cli@0.2.121
       - name: Build release WASM packages
         run: |
-          wasm-pack build crates/writingwell-wasm --release --target web --out-dir pkg-web
-          wasm-pack build crates/writingwell-wasm --release --target nodejs --out-dir pkg-node
+          wasm-pack build crates/wasm --release --target web --out-dir pkg-web
+          wasm-pack build crates/wasm --release --target nodejs --out-dir pkg-node
       - name: Smoke-test Node.js WASM package
         run: |
           node -e '
             const assert = require("assert");
-            const ww = require("./crates/writingwell-wasm/pkg-node");
+            const ww = require("./crates/wasm/pkg-node");
             const sexp = ww.analyze("The systm reduces latency. Therefore, bicycles are blue.", "sexp");
             assert(sexp.startsWith("(analysis "));
             assert(sexp.includes("unsupported-conclusion"));
@@ -155,8 +155,8 @@ jobs:
       - name: Archive WASM packages
         run: |
           mkdir -p dist
-          tar -C crates/writingwell-wasm -czf dist/writingwell-wasm-web.tar.gz pkg-web
-          tar -C crates/writingwell-wasm -czf dist/writingwell-wasm-nodejs.tar.gz pkg-node
+          tar -C crates/wasm -czf dist/writingwell-wasm-web.tar.gz pkg-web
+          tar -C crates/wasm -czf dist/writingwell-wasm-nodejs.tar.gz pkg-node
       - name: Upload WASM web artifact
         uses: actions/upload-artifact@v4
         with:

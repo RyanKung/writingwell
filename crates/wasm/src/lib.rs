@@ -9,9 +9,9 @@
 use std::sync::OnceLock;
 
 use wasm_bindgen::prelude::*;
-use writingwell::Engine;
-use writingwell::format::{serialize_analysis, serialize_score, serialize_synonyms};
-use writingwell::model::OutputFormat;
+use writingwell_core::Engine;
+use writingwell_core::format::{serialize_analysis, serialize_score, serialize_synonyms};
+use writingwell_core::model::OutputFormat;
 
 static DEFAULT_ENGINE: OnceLock<Engine> = OnceLock::new();
 

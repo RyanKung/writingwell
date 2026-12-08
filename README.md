@@ -71,11 +71,11 @@ flowchart TD
 
 ## Workspace Crates
 
-- `crates/writingwell`: Pure Rust library.
-- `crates/writingwell-ffi`: C ABI shared/static library (`libwritingwell.dylib` / `.so` / `.a`) with header [writingwell.h](crates/writingwell-ffi/include/writingwell.h).
-- `crates/writingwell-emacs`: Native GNU Emacs 25+ Dynamic Module (`libwritingwell_native.dylib` / `.so`) providing `writingwell-native`.
-- `crates/writingwell-wasm`: WebAssembly (`wasm-bindgen`) library for browsers, Cloudflare Workers, and Node.js.
-- `crates/writingwell-cli`: CLI binary (`writingwell`).
+- `crates/core`: Pure Rust library.
+- `crates/ffi`: C ABI shared/static library (`libwritingwell.dylib` / `.so` / `.a`) with header [writingwell.h](crates/ffi/include/writingwell.h).
+- `crates/emacs`: Native GNU Emacs 25+ Dynamic Module (`libwritingwell_native.dylib` / `.so`) providing `writingwell-native`.
+- `crates/wasm`: WebAssembly (`wasm-bindgen`) library for browsers, Cloudflare Workers, and Node.js.
+- `crates/cli`: CLI binary (`writingwell`).
 - `paper/`: Technical paper ([main.pdf](paper/main.pdf), [main.tex](paper/main.tex)).
 
 ## Build & Verify

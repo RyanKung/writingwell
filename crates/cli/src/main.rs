@@ -6,9 +6,9 @@ use std::env;
 use std::io::{self, Read};
 use std::process::ExitCode;
 
-use writingwell::Engine;
-use writingwell::format::{serialize_analysis, serialize_score, serialize_synonyms};
-use writingwell::model::OutputFormat;
+use writingwell_core::Engine;
+use writingwell_core::format::{serialize_analysis, serialize_score, serialize_synonyms};
+use writingwell_core::model::OutputFormat;
 
 fn read_stdin_or_arg(arg: Option<String>) -> io::Result<String> {
     if let Some(text) = arg {
