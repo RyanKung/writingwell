@@ -1,4 +1,4 @@
-//! Algebraic error types for `writingwell-core`.
+//! Algebraic error types for `writingwell`.
 
 use thiserror::Error;
 

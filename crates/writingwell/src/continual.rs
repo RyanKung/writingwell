@@ -1,6 +1,6 @@
 //! Bounded Continual Learning integration powered by [`bclr`].
 //!
-//! Bridges `writingwell-core`'s multi-task [`WritingWellMT`] model to `bclr`'s
+//! Bridges `writingwell`'s multi-task [`WritingWellMT`] model to `bclr`'s
 //! poison-resistant join-semilattice quarantine ledger, fast episodic override
 //! store, frozen held-out leakage guard, and online circuit-breaker rollback.
 

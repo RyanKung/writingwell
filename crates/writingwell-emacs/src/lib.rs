@@ -1,4 +1,4 @@
-//! Native Emacs Dynamic Module for `writingwell-core`.
+//! Native Emacs Dynamic Module for `writingwell`.
 //!
 //! Implements the GNU Emacs 25+ dynamic module C ABI directly without external
 //! proc-macro dependencies. Loading this shared library via `(module-load ...)`
@@ -17,9 +17,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::sync::OnceLock;
 
-use writingwell_core::Engine;
-use writingwell_core::format::{serialize_analysis, serialize_score, serialize_synonyms};
-use writingwell_core::model::OutputFormat;
+use writingwell::Engine;
+use writingwell::format::{serialize_analysis, serialize_score, serialize_synonyms};
+use writingwell::model::OutputFormat;
 
 /// Required GPL compatibility symbol for GNU Emacs dynamic modules.
 #[unsafe(no_mangle)]

@@ -39,7 +39,7 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace
       - name: Run accuracy & coverage eval
-        run: cargo run --release -p writingwell-core --example eval_accuracy
+        run: cargo run --release -p writingwell --example eval_accuracy
 
   python-lint:
     name: Python Strict Lint & Typecheck
@@ -97,7 +97,7 @@ jobs:
           cp "crates/writingwell-ffi/include/writingwell.h" "$STAGE/include/"
           cp "$OUTDIR/libwritingwell_native.${{ matrix.dynext }}" "$STAGE/emacs/"
           cp "$OUTDIR/writingwell" "$STAGE/bin/"
-          cp LICENSE README.md crates/writingwell-core/data/WORDNET_LICENSE.txt "$STAGE/"
+          cp LICENSE README.md crates/writingwell/data/WORDNET_LICENSE.txt "$STAGE/"
           tar -C dist -czf "dist/writingwell-${{ matrix.target }}.tar.gz" "writingwell-${{ matrix.target }}"
       - name: Package Windows artifacts
         if: matrix.archive == 'zip'
@@ -112,7 +112,7 @@ jobs:
           Copy-Item "crates/writingwell-ffi/include/writingwell.h" "$stage/include/"
           Copy-Item "$outdir/writingwell_native.dll" "$stage/emacs/"
           Copy-Item "$outdir/writingwell.exe" "$stage/bin/"
-          Copy-Item "LICENSE","README.md","crates/writingwell-core/data/WORDNET_LICENSE.txt" "$stage/"
+          Copy-Item "LICENSE","README.md","crates/writingwell/data/WORDNET_LICENSE.txt" "$stage/"
           Compress-Archive -Path $stage -DestinationPath "dist/writingwell-${{ matrix.target }}.zip" -Force
       - name: Upload native package artifact
         uses: actions/upload-artifact@v4

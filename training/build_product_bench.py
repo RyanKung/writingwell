@@ -1,4 +1,4 @@
-"""Build the 0-token product-grade evaluation suite for `writingwell-core`.
+"""Build the 0-token product-grade evaluation suite for `writingwell`.
 
 Produces `models/bench-product-v1/suite.jsonl` containing:
 1. Grammar / Spelling (~3,000 sentences: 1,500 noisy + 1,500 clean references from `jhu-clsp/jfleg`)
