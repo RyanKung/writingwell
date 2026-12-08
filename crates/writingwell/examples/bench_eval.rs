@@ -1,4 +1,4 @@
-//! Fast in-process product-grade benchmark runner for `writingwell-core`.
+//! Fast in-process product-grade benchmark runner for `writingwell`.
 //!
 //! Reads a JSONL suite (`models/bench-product-v1/suite.jsonl`) containing:
 //! - `gec`: error vs. clean sentence detection
@@ -12,9 +12,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use serde::Deserialize;
-use writingwell_core::Engine;
-use writingwell_core::error::WritingWellError;
-use writingwell_core::model::{CefrLevel, LogicGapKind};
+use writingwell::Engine;
+use writingwell::error::WritingWellError;
+use writingwell::model::{CefrLevel, LogicGapKind};
 
 #[derive(Deserialize)]
 struct BenchRecord {

@@ -4,11 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "CLI frontend for writingwell-core."
+description = "CLI frontend for writingwell."
 
 [[bin]]
 name = "writingwell"
 path = "src/main.rs"
 
 [dependencies]
-writingwell-core = { path = "../writingwell-core" }
+writingwell = { path = "../writingwell" }

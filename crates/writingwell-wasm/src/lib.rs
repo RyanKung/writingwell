@@ -1,4 +1,4 @@
-//! WebAssembly (`wasm-bindgen`) bindings for `writingwell-core`.
+//! WebAssembly (`wasm-bindgen`) bindings for `writingwell`.
 //!
 //! Exposes both a stateful [`WritingWellEngine`] class (supporting custom Prolog
 //! rules) and stateless top-level functions backed by a lazily initialized engine.
@@ -9,9 +9,9 @@
 use std::sync::OnceLock;
 
 use wasm_bindgen::prelude::*;
-use writingwell_core::Engine;
-use writingwell_core::format::{serialize_analysis, serialize_score, serialize_synonyms};
-use writingwell_core::model::OutputFormat;
+use writingwell::Engine;
+use writingwell::format::{serialize_analysis, serialize_score, serialize_synonyms};
+use writingwell::model::OutputFormat;
 
 static DEFAULT_ENGINE: OnceLock<Engine> = OnceLock::new();
 

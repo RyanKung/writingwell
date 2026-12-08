@@ -18,7 +18,7 @@
             citecolor={teal!60!black},
             urlcolor={blue!65!black},
             pdfauthor={Ryan Kung},
-            pdftitle={WritingWell-Core: Deterministic Zero-LLM English Writing Analysis with Embedded Prolog Discourse Verification}]{hyperref}
+            pdftitle={WritingWell: Deterministic Zero-LLM English Writing Analysis with Embedded Prolog Discourse Verification}]{hyperref}
 
 \setlength{\emergencystretch}{1.5em}
 \DeclareRobustCommand{\code}[1]{\texttt{#1}}
@@ -44,18 +44,18 @@
 
 \begin{document}
 
-\title{WritingWell-Core: Deterministic Zero-LLM English Writing Analysis with Embedded Prolog Discourse Verification}
+\title{WritingWell: Deterministic Zero-LLM English Writing Analysis with Embedded Prolog Discourse Verification}
 
 \author{
   \IEEEauthorblockN{Ryan Kung}
   \IEEEauthorblockA{LispMachineLab\\
-  \url{https://github.com/RyanKung/writingwell-core}}
+  \url{https://github.com/RyanKung/writingwell}}
 }
 
 \maketitle
 
 \begin{abstract}
-Interactive writing environments increasingly rely on remote large language models (LLMs) for real-time proofreading, synonym lookup, and discourse critique. That design introduces network latency, recurring token cost, privacy exposure, and non-deterministic rewrites that alter an author's voice. We present \code{writingwell-core}, a zero-LLM English writing analysis library written in panic-free Rust. The engine combines four linguistic granularities (lexical, grammatical, syntactic, and paragraph-level discourse) with an embedded ISO-conforming Scryer Prolog WAM engine that infers explicit logical and coherence gaps, followed by a deterministic multi-dimensional scorer and CEFR estimator. To eliminate runtime file dependencies, Princeton WordNet (74,526 synsets, 63,517 lemmas, 3,190 antonym pairs, and 5,464 morphological exceptions) is compiled into a 2.0\,MiB zlib-compressed asset embedded directly inside the binary. A single workspace exports a C ABI shared/static library, a native GNU Emacs 25+ dynamic module, WebAssembly bindings (\code{web} and \code{nodejs}), and a CLI, with full S-expression and JSON output parity. On our evaluation suite, \code{writingwell-core} achieves 100.0\% definition coverage and 95.8\%--97.0\% ($\ge 3$ synonyms) coverage on NGSL and AWL core vocabulary, 90.0\% top-1 (100.0\% top-5) spelling correction with 0.00\% clean-text false positives, 88.2\% sentence-level $F_{0.5}$ on curated grammar checks, 100.0\% recall across six Prolog logic-gap rules with 6.7\% clean-text false positives, and 100.0\% monotonic rank agreement across graded A2--C1 samples.
+Interactive writing environments increasingly rely on remote large language models (LLMs) for real-time proofreading, synonym lookup, and discourse critique. That design introduces network latency, recurring token cost, privacy exposure, and non-deterministic rewrites that alter an author's voice. We present \code{writingwell}, a zero-LLM English writing analysis library written in panic-free Rust. The engine combines four linguistic granularities (lexical, grammatical, syntactic, and paragraph-level discourse) with an embedded ISO-conforming Scryer Prolog WAM engine that infers explicit logical and coherence gaps, followed by a deterministic multi-dimensional scorer and CEFR estimator. To eliminate runtime file dependencies, Princeton WordNet (74,526 synsets, 63,517 lemmas, 3,190 antonym pairs, and 5,464 morphological exceptions) is compiled into a 2.0\,MiB zlib-compressed asset embedded directly inside the binary. A single workspace exports a C ABI shared/static library, a native GNU Emacs 25+ dynamic module, WebAssembly bindings (\code{web} and \code{nodejs}), and a CLI, with full S-expression and JSON output parity. On our evaluation suite, \code{writingwell} achieves 100.0\% definition coverage and 95.8\%--97.0\% ($\ge 3$ synonyms) coverage on NGSL and AWL core vocabulary, 90.0\% top-1 (100.0\% top-5) spelling correction with 0.00\% clean-text false positives, 88.2\% sentence-level $F_{0.5}$ on curated grammar checks, 100.0\% recall across six Prolog logic-gap rules with 6.7\% clean-text false positives, and 100.0\% monotonic rank agreement across graded A2--C1 samples.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -68,7 +68,7 @@ Real-time writing tools face a practical tension between analytical depth and in
 
 Many core proofreading operations do not require neural text generation. Spelling correction is a finite-state dictionary and edit-distance problem; synonym inspection is a part-of-speech-filtered lexical graph lookup \cite{miller1995wordnet,fellbaum1998wordnet}; common grammatical errors (agreement, articles, repetition, punctuation) are well captured by curated linguistic rules \cite{harper2025}; and explicit paragraph-level discourse breaks (unsupported causal conclusions, dangling demonstratives, abrupt topic shifts, and direct contradictions) can be expressed declaratively as Horn clauses \cite{kowalski1974predicate}.
 
-We designed \code{writingwell-core} as a lightweight, offline, embeddable library for editors such as \code{lispm-writtingwell} as well as arbitrary native and web binaries. Its design follows four constraints:
+We designed \code{writingwell} as a lightweight, offline, embeddable library for editors such as \code{lispm-writtingwell} as well as arbitrary native and web binaries. Its design follows four constraints:
 \begin{enumerate}
   \item \textbf{Zero LLM dependency}: deterministic CPU execution with no API keys, network access, or GPU.
   \item \textbf{Multi-granularity pipeline}: unified lexical, grammar, syntax, discourse, symbolic Prolog verification, and numeric scoring in one pass.
@@ -104,11 +104,11 @@ Figure~\ref{fig:arch} summarizes the processing pipeline. Input UTF-8 prose ente
   \draw[arrow] (pl) -- (sc);
   \draw[arrow] (sc) -- (out);
 \end{tikzpicture}
-\caption{Processing pipeline of \code{writingwell-core}. All core stages are pure and deterministic; side effects and FFI boundaries are isolated in outer crates.}
+\caption{Processing pipeline of \code{writingwell}. All core stages are pure and deterministic; side effects and FFI boundaries are isolated in outer crates.}
 \label{fig:arch}
 \end{figure}
 
-The Rust workspace is partitioned into five crates: \code{writingwell-core} (pure analysis engine), \code{writingwell-ffi} (C ABI \code{cdylib}/\code{staticlib} + \code{writingwell.h}), \code{writingwell-emacs} (direct GNU Emacs 25+ dynamic module ABI), \code{writingwell-wasm} (\code{wasm-bindgen} bindings for browsers and Node.js), and \code{writingwell-cli}. Production crates enforce \code{\#![deny(missing\_docs)]}, algebraic errors via \code{WritingWellError}, and strict Clippy lints forbidding \code{unwrap}, \code{expect}, \code{panic}, and unchecked indexing.
+The Rust workspace is partitioned into five crates: \code{writingwell} (pure analysis engine), \code{writingwell-ffi} (C ABI \code{cdylib}/\code{staticlib} + \code{writingwell.h}), \code{writingwell-emacs} (direct GNU Emacs 25+ dynamic module ABI), \code{writingwell-wasm} (\code{wasm-bindgen} bindings for browsers and Node.js), and \code{writingwell-cli}. Production crates enforce \code{\#![deny(missing\_docs)]}, algebraic errors via \code{WritingWellError}, and strict Clippy lints forbidding \code{unwrap}, \code{expect}, \code{panic}, and unchecked indexing.
 
 \section{Multi-Granularity Linguistic Analysis}
 
@@ -128,7 +128,7 @@ At the paragraph level, the engine classifies explicit discourse markers inspire
 
 \section{Embedded Prolog Discourse Verification}
 
-Rather than hardcoding ad-hoc procedural checks for paragraph coherence, \code{writingwell-core} translates syntax and discourse outputs into standard ISO Prolog facts and evaluates declarative rules on an embedded Scryer Prolog Warren Abstract Machine (WAM) \cite{scryerprolog}. A reusable thread-local \code{Machine} instance amortizes WAM initialization once per thread, loads \code{library(lists)} together with \code{discontiguous/1} and \code{dynamic/1} declarations so absent fact predicates never raise \code{existence\_error}, and reloads the document module cleanly per query. Built with \code{default-features = false}, Scryer Prolog drops native C and TLS dependencies and compiles for both native targets and \code{wasm32-unknown-unknown}.
+Rather than hardcoding ad-hoc procedural checks for paragraph coherence, \code{writingwell} translates syntax and discourse outputs into standard ISO Prolog facts and evaluates declarative rules on an embedded Scryer Prolog Warren Abstract Machine (WAM) \cite{scryerprolog}. A reusable thread-local \code{Machine} instance amortizes WAM initialization once per thread, loads \code{library(lists)} together with \code{discontiguous/1} and \code{dynamic/1} declarations so absent fact predicates never raise \code{existence\_error}, and reloads the document module cleanly per query. Built with \code{default-features = false}, Scryer Prolog drops native C and TLS dependencies and compiles for both native targets and \code{wasm32-unknown-unknown}.
 
 Extracted documents emit eight fact predicates: \code{sentence/3}, \code{prev\_sentence/2}, \code{has\_entity/2}, \code{claim/5}, \code{connector/3}, \code{anaphora/2}, \code{semantic\_link/2}, and \code{antonym\_link/2}. Listing~\ref{lst:prolog} shows a representative subset of the six built-in \code{logic\_gap/3} rules.
 
@@ -279,7 +279,7 @@ Three concrete gaps remain. First, pure rule-based GEC prioritizes precision ove
 
 \section{Conclusion}
 
-We presented \code{writingwell-core}, a deterministic, zero-LLM Rust library unifying lexical, grammatical, syntactic, discourse, Prolog logic-gap, and scoring analysis in a single portable core with C FFI, GNU Emacs dynamic module, and WebAssembly targets. By embedding Princeton WordNet and the ISO-conforming Scryer Prolog WAM \cite{scryerprolog} directly inside the compiled binary, the system delivers high lexical coverage, zero-token offline execution, and transparent diagnostics suitable for real-time writing environments.
+We presented \code{writingwell}, a deterministic, zero-LLM Rust library unifying lexical, grammatical, syntactic, discourse, Prolog logic-gap, and scoring analysis in a single portable core with C FFI, GNU Emacs dynamic module, and WebAssembly targets. By embedding Princeton WordNet and the ISO-conforming Scryer Prolog WAM \cite{scryerprolog} directly inside the compiled binary, the system delivers high lexical coverage, zero-token offline execution, and transparent diagnostics suitable for real-time writing environments.
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}

@@ -9,7 +9,7 @@ endif
 .PHONY: test clippy fmt build build-wasm test-emacs test-wasm eval
 
 eval:
-	cargo run --release -p writingwell-core --example eval_accuracy
+	cargo run --release -p writingwell --example eval_accuracy
 
 test:
 	cargo test --workspace

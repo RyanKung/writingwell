@@ -1,4 +1,4 @@
-//! `writingwell-core`: zero-LLM English writing analyzer.
+//! `writingwell`: zero-LLM English writing analyzer.
 //!
 //! Provides lexical analysis, grammar checking, shallow syntax extraction,
 //! paragraph discourse tracking, embedded Prolog logic-gap inference,
