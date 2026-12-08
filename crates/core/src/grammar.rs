@@ -187,7 +187,8 @@ fn check_distributive_agreement(source: &[char]) -> Vec<WritingIssue> {
 }
 
 /// Return `true` when `span` is a CamelCase/PascalCase identifier composed of
-/// two or more dictionary words (e.g., `WritingWell`, `WordNet`, `TreeSitter`).
+/// dictionary words and optional single-letter uppercase suffixes/prefixes
+/// (e.g., `WritingWell`, `WordNet`, `LispM`, `ModelX`).
 fn is_camelcase_compound(span: &str, dictionary: &FstDictionary) -> bool {
     if span.len() < 4 || !span.chars().all(|c| c.is_ascii_alphabetic()) {
         return false;
@@ -212,10 +213,17 @@ fn is_camelcase_compound(span: &str, dictionary: &FstDictionary) -> bool {
         segments.push(tail);
     }
 
-    segments.len() >= 2
-        && segments
-            .iter()
-            .all(|seg| seg.len() >= 2 && dictionary.contains_word_str(&seg.to_ascii_lowercase()))
+    if segments.len() < 2 {
+        return false;
+    }
+    let has_dict_word = segments
+        .iter()
+        .any(|seg| seg.len() >= 2 && dictionary.contains_word_str(&seg.to_ascii_lowercase()));
+    let all_valid = segments.iter().all(|seg| {
+        (seg.len() >= 2 && dictionary.contains_word_str(&seg.to_ascii_lowercase()))
+            || (seg.len() == 1 && seg.as_bytes().first().is_some_and(u8::is_ascii_uppercase))
+    });
+    has_dict_word && all_valid
 }
 
 /// If `span` is a closed compound of two valid dictionary words (each >= 3 chars),
@@ -367,19 +375,20 @@ mod tests {
     fn ignores_camelcase_dictionary_compounds() {
         let dict = FstDictionary::curated();
         let doc = Document::new_plain_english(
-            "WritingWell uses WordNet for lexical lookup, while WritngWell is misspelled.",
+            "WritingWell and LispM use WordNet for lexical lookup, while WritngWell and WritngM are misspelled.",
             &dict,
         );
         let issues = analyze_grammar(&doc, dict, Dialect::American);
         assert!(
             !issues
                 .iter()
-                .any(|i| i.span == "WritingWell" || i.span == "WordNet"),
+                .any(|i| matches!(i.span.as_str(), "WritingWell" | "WordNet" | "LispM")),
             "CamelCase dictionary compounds should not be flagged: {issues:?}"
         );
         assert!(
-            issues.iter().any(|i| i.span == "WritngWell"),
-            "misspelled CamelCase word should still be flagged: {issues:?}"
+            issues.iter().any(|i| i.span == "WritngWell")
+                && issues.iter().any(|i| i.span == "WritngM"),
+            "misspelled CamelCase words should still be flagged: {issues:?}"
         );
     }
 
