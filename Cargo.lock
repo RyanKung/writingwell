@@ -6296,7 +6296,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
-name = "writingwell"
+name = "writingwell-cli"
+version = "0.1.0"
+dependencies = [
+ "writingwell-core",
+]
+
+[[package]]
+name = "writingwell-core"
 version = "0.1.0"
 dependencies = [
  "bclr",
@@ -6311,24 +6318,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "writingwell-cli"
-version = "0.1.0"
-dependencies = [
- "writingwell",
-]
-
-[[package]]
 name = "writingwell-emacs"
 version = "0.1.0"
 dependencies = [
- "writingwell",
+ "writingwell-core",
 ]
 
 [[package]]
 name = "writingwell-ffi"
 version = "0.1.0"
 dependencies = [
- "writingwell",
+ "writingwell-core",
 ]
 
 [[package]]
@@ -6336,7 +6336,7 @@ name = "writingwell-wasm"
 version = "0.1.0"
 dependencies = [
  "wasm-bindgen",
- "writingwell",
+ "writingwell-core",
 ]
 
 [[package]]

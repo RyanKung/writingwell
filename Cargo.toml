@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/writingwell",
-    "crates/writingwell-ffi",
-    "crates/writingwell-emacs",
-    "crates/writingwell-wasm",
-    "crates/writingwell-cli",
+    "crates/core",
+    "crates/ffi",
+    "crates/emacs",
+    "crates/wasm",
+    "crates/cli",
 ]
 
 [workspace.package]

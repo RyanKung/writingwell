@@ -10,11 +10,11 @@ use std::os::raw::c_char;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
-use writingwell::Engine;
-use writingwell::format::{serialize_analysis, serialize_score, serialize_synonyms};
-use writingwell::model::OutputFormat;
+use writingwell_core::Engine;
+use writingwell_core::format::{serialize_analysis, serialize_score, serialize_synonyms};
+use writingwell_core::model::OutputFormat;
 
-/// Opaque C handle wrapping [`writingwell::Engine`].
+/// Opaque C handle wrapping [`writingwell_core::Engine`].
 pub struct WwEngine {
     inner: Engine,
 }

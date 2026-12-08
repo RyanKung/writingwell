@@ -11,4 +11,4 @@ name = "writingwell_native"
 crate-type = ["cdylib"]
 
 [dependencies]
-writingwell = { path = "../writingwell" }
+writingwell-core = { path = "../core" }

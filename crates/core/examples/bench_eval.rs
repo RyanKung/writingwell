@@ -12,9 +12,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use serde::Deserialize;
-use writingwell::Engine;
-use writingwell::error::WritingWellError;
-use writingwell::model::{CefrLevel, LogicGapKind};
+use writingwell_core::Engine;
+use writingwell_core::error::WritingWellError;
+use writingwell_core::model::{CefrLevel, LogicGapKind};
 
 #[derive(Deserialize)]
 struct BenchRecord {

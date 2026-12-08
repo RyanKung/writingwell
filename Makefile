@@ -9,7 +9,7 @@ endif
 .PHONY: test clippy fmt build build-wasm test-emacs test-wasm eval
 
 eval:
-	cargo run --release -p writingwell --example eval_accuracy
+	cargo run --release -p writingwell-core --example eval_accuracy
 
 test:
 	cargo test --workspace
@@ -31,8 +31,8 @@ build:
 	cargo build --release --workspace
 
 build-wasm:
-	wasm-pack build crates/writingwell-wasm --target web --out-dir pkg-web
-	wasm-pack build crates/writingwell-wasm --target nodejs --out-dir pkg-node
+	wasm-pack build crates/wasm --target web --out-dir pkg-web
+	wasm-pack build crates/wasm --target nodejs --out-dir pkg-node
 
 test-emacs:
 	cargo build --workspace
@@ -44,5 +44,5 @@ test-emacs:
 	  --eval '(terpri)'
 
 test-wasm:
-	wasm-pack build crates/writingwell-wasm --target nodejs --dev --out-dir pkg-node
-	node -e 'const ww = require("./crates/writingwell-wasm/pkg-node"); console.log(ww.analyze("The systm reduces latency. Therefore, bicycles are blue.", "sexp")); console.log(ww.score("Caching reduces latency significantly.", "json"));'
+	wasm-pack build crates/wasm --target nodejs --dev --out-dir pkg-node
+	node -e 'const ww = require("./crates/wasm/pkg-node"); console.log(ww.analyze("The systm reduces latency. Therefore, bicycles are blue.", "sexp")); console.log(ww.score("Caching reduces latency significantly.", "json"));'

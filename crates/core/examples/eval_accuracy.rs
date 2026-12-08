@@ -1,13 +1,13 @@
 //! Accuracy and vocabulary-coverage evaluation suite for `writingwell`.
 //!
 //! Run with:
-//! `cargo run --release -p writingwell --example eval_accuracy`
+//! `cargo run --release -p writingwell-core --example eval_accuracy`
 
 #![deny(missing_docs)]
 
-use writingwell::Engine;
-use writingwell::model::{IssueKind, LogicGapKind};
-use writingwell::thesaurus::{lookup_definition, normalize_lemma, vocabulary_size};
+use writingwell_core::Engine;
+use writingwell_core::model::{IssueKind, LogicGapKind};
+use writingwell_core::thesaurus::{lookup_definition, normalize_lemma, vocabulary_size};
 
 /// Core general English content words sampled from NGSL.
 const NGSL_SAMPLE: &[&str] = &[

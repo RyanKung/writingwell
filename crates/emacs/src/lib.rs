@@ -17,9 +17,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::sync::OnceLock;
 
-use writingwell::Engine;
-use writingwell::format::{serialize_analysis, serialize_score, serialize_synonyms};
-use writingwell::model::OutputFormat;
+use writingwell_core::Engine;
+use writingwell_core::format::{serialize_analysis, serialize_score, serialize_synonyms};
+use writingwell_core::model::OutputFormat;
 
 /// Required GPL compatibility symbol for GNU Emacs dynamic modules.
 #[unsafe(no_mangle)]

@@ -54,7 +54,7 @@ _TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:'[A-Za-z]+)?|[^\sA-Za-z0-9]")
 
 
 def tokenize_words(text: str) -> list[str]:
-    """Deterministic regex tokenizer matching `crates/writingwell/src/ml.rs`."""
+    """Deterministic regex tokenizer matching `crates/core/src/ml.rs`."""
     return [m.group(0).lower() for m in _TOKEN_RE.finditer(text)]
 
 

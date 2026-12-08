@@ -1,7 +1,7 @@
 """Shared tiny multi-task Transformer encoder + 4 task heads in PyTorch.
 
 Exact Pre-Norm Transformer architecture mirrored in pure Rust
-(`crates/writingwell/src/ml.rs`) for bit-consistent inference.
+(`crates/core/src/ml.rs`) for bit-consistent inference.
 """
 
 from __future__ import annotations

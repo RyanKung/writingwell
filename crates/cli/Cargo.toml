@@ -11,4 +11,4 @@ name = "writingwell"
 path = "src/main.rs"
 
 [dependencies]
-writingwell = { path = "../writingwell" }
+writingwell-core = { path = "../core" }

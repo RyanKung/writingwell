@@ -12,4 +12,4 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 wasm-bindgen = "=0.2.121"
-writingwell = { path = "../writingwell" }
+writingwell-core = { path = "../core" }
