@@ -55,7 +55,7 @@
 \maketitle
 
 \begin{abstract}
-Interactive writing environments increasingly rely on remote large language models (LLMs) for real-time proofreading, synonym lookup, and discourse critique. That design introduces network latency, recurring token cost, privacy exposure, and non-deterministic rewrites that alter an author's voice. We present \code{writingwell-core}, a zero-LLM English writing analysis library written in panic-free Rust. The engine combines four linguistic granularities (lexical, grammatical, syntactic, and paragraph-level discourse) with an embedded pure-Rust SLD-resolution Prolog engine that infers explicit logical and coherence gaps, followed by a deterministic multi-dimensional scorer and CEFR estimator. To eliminate runtime file dependencies, Princeton WordNet (74,526 synsets, 63,517 lemmas, 3,190 antonym pairs, and 5,464 morphological exceptions) is compiled into a 2.0\,MiB zlib-compressed asset embedded directly inside the binary. A single workspace exports a C ABI shared/static library, a native GNU Emacs 25+ dynamic module, WebAssembly bindings (\code{web} and \code{nodejs}), and a CLI, with full S-expression and JSON output parity. On our evaluation suite, \code{writingwell-core} achieves 100.0\% definition coverage and 95.8\%--97.0\% ($\ge 3$ synonyms) coverage on NGSL and AWL core vocabulary, 90.0\% top-1 (100.0\% top-5) spelling correction with 0.00\% clean-text false positives, 88.2\% sentence-level $F_{0.5}$ on curated grammar checks, 100.0\% recall across six Prolog logic-gap rules with 6.7\% clean-text false positives, and 100.0\% monotonic rank agreement across graded A2--C1 samples.
+Interactive writing environments increasingly rely on remote large language models (LLMs) for real-time proofreading, synonym lookup, and discourse critique. That design introduces network latency, recurring token cost, privacy exposure, and non-deterministic rewrites that alter an author's voice. We present \code{writingwell-core}, a zero-LLM English writing analysis library written in panic-free Rust. The engine combines four linguistic granularities (lexical, grammatical, syntactic, and paragraph-level discourse) with an embedded ISO-conforming Scryer Prolog WAM engine that infers explicit logical and coherence gaps, followed by a deterministic multi-dimensional scorer and CEFR estimator. To eliminate runtime file dependencies, Princeton WordNet (74,526 synsets, 63,517 lemmas, 3,190 antonym pairs, and 5,464 morphological exceptions) is compiled into a 2.0\,MiB zlib-compressed asset embedded directly inside the binary. A single workspace exports a C ABI shared/static library, a native GNU Emacs 25+ dynamic module, WebAssembly bindings (\code{web} and \code{nodejs}), and a CLI, with full S-expression and JSON output parity. On our evaluation suite, \code{writingwell-core} achieves 100.0\% definition coverage and 95.8\%--97.0\% ($\ge 3$ synonyms) coverage on NGSL and AWL core vocabulary, 90.0\% top-1 (100.0\% top-5) spelling correction with 0.00\% clean-text false positives, 88.2\% sentence-level $F_{0.5}$ on curated grammar checks, 100.0\% recall across six Prolog logic-gap rules with 6.7\% clean-text false positives, and 100.0\% monotonic rank agreement across graded A2--C1 samples.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -93,7 +93,7 @@ Figure~\ref{fig:arch} summarizes the processing pipeline. Input UTF-8 prose ente
   \node[box, below=of in] (lex) {1. Lexical (Embedded WordNet 63k lemmas) + 2. Grammar (Harper FST \& LintGroup)};
   \node[box, below=of lex] (syn) {3. Syntax (Segmentation, Brill POS, SVO Propositions, Polarity, Clause Depth, FK Grade)};
   \node[box, below=of syn] (dis) {4. Discourse (Connectors, Anaphora, Intra-Paragraph Semantic \& Antonym Links)};
-  \node[box, below=of dis] (pl) {5. Embedded Prolog Engine (SLD Resolution, \code{\textbackslash+}, \code{\textbackslash=}, 20k Step Budget)};
+  \node[box, below=of dis] (pl) {5. Embedded ISO Prolog Engine (Scryer Prolog WAM, \code{library(lists)}, \code{\textbackslash+}, \code{\textbackslash=})};
   \node[box, below=of pl] (sc) {6. Multi-Dimensional Scorer (Lexical, Grammar, Syntax, Logic, Overall, CEFR)};
   \node[box, below=of sc] (out) {Deterministic S-exp / JSON $\rightarrow$ C FFI $\mid$ Emacs Module $\mid$ WASM $\mid$ CLI};
 
@@ -128,7 +128,7 @@ At the paragraph level, the engine classifies explicit discourse markers inspire
 
 \section{Embedded Prolog Discourse Verification}
 
-Rather than hardcoding ad-hoc procedural checks for paragraph coherence, \code{writingwell-core} translates syntax and discourse outputs into standard Prolog facts and evaluates declarative Horn-clause rules in an embedded pure-Rust SLD-resolution engine. The engine supports compound terms, unification with occurs check, backtracking, negation-as-failure (\code{\textbackslash+}), structural inequality (\code{\textbackslash=}), and a deterministic 20,000-step resolution budget so custom user rules cannot diverge.
+Rather than hardcoding ad-hoc procedural checks for paragraph coherence, \code{writingwell-core} translates syntax and discourse outputs into standard ISO Prolog facts and evaluates declarative rules on an embedded Scryer Prolog Warren Abstract Machine (WAM) \cite{scryerprolog}. A reusable thread-local \code{Machine} instance amortizes WAM initialization once per thread, loads \code{library(lists)} together with \code{discontiguous/1} and \code{dynamic/1} declarations so absent fact predicates never raise \code{existence\_error}, and reloads the document module cleanly per query. Built with \code{default-features = false}, Scryer Prolog drops native C and TLS dependencies and compiles for both native targets and \code{wasm32-unknown-unknown}.
 
 Extracted documents emit eight fact predicates: \code{sentence/3}, \code{prev\_sentence/2}, \code{has\_entity/2}, \code{claim/5}, \code{connector/3}, \code{anaphora/2}, \code{semantic\_link/2}, and \code{antonym\_link/2}. Listing~\ref{lst:prolog} shows a representative subset of the six built-in \code{logic\_gap/3} rules.
 
@@ -156,7 +156,7 @@ logic_gap(S2, direct_contradiction,
     \+ connector(S2, condition, _).
 \end{lstlisting}
 
-The full rule set detects six gap classes: \code{unsupported\_conclusion}, \code{broken\_contrast}, \code{dangling\_reference}, \code{topic\_drift}, \code{direct\_contradiction}, and \code{unanchored\_example}. Callers can export the generated \code{.pl} program for external inspection in SWI-Prolog or inject domain-specific rules at engine initialization.
+The full rule set detects six gap classes: \code{unsupported\_conclusion}, \code{broken\_contrast}, \code{dangling\_reference}, \code{topic\_drift}, \code{direct\_contradiction}, and \code{unanchored\_example}. Callers can export the generated \code{.pl} program for external inspection or inject domain-specific ISO Prolog rules (including meta-predicates such as \code{findall/3}, \code{length/2}, and arithmetic comparisons) at engine initialization.
 
 \parhead{Symbolic Boundary.}
 Rule-based Prolog inference is transparent and deterministic for explicit discourse structure, but it does not model implicit world knowledge (e.g., an absurd causal claim whose premise and conclusion happen to share nouns). In hybrid deployments, the symbolic engine serves as the millisecond-latency primary layer while an optional LLM handles deep semantic review on demand.
@@ -229,6 +229,29 @@ Prolog Logic & Clean-text FPR & 6.7\% & 2 / 30 sentences \\
 \end{tabular}}
 \end{table}
 
+\parhead{Long-Document Prolog Scaling.}
+Table~\ref{tab:prolog-scaling} compares pure Prolog inference latency (release build) between our initial hand-written SLD interpreter and the embedded Scryer Prolog WAM \cite{scryerprolog} across multi-paragraph documents from 10 to 400 sentences. Because the naive SLD engine performs linear clause scans without first-argument indexing, its cost grows quadratically and hits its 20,000-step cap at 200 sentences. Scryer Prolog maintains near-linear $O(n)$ scaling (210.4\,ms for 9,409 facts) while delivering identical gap diagnostics.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Long-Document Prolog Inference Latency (Release Build)}
+\label{tab:prolog-scaling}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}rrrrr@{}}
+\toprule
+Sentences & Facts & Hand-Written SLD & Scryer Prolog & Speedup \\
+\midrule
+10 & 105 & 32.60\,ms & 4.60\,ms & 7.1$\times$ \\
+50 & 1,040 & 2,454.88\,ms & 27.92\,ms & 87.9$\times$ \\
+100 & 2,179 & 10,354.71\,ms & 55.87\,ms & 185.3$\times$ \\
+200 & 4,687 & 20,117.03\,ms (cap) & 107.07\,ms & $>$188$\times$ \\
+400 & 9,409 & 36,030.43\,ms (cap) & 210.43\,ms & $>$171$\times$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
 \parhead{Scoring and CEFR Monotonicity.}
 Table~\ref{tab:scoring} evaluates four graded passages spanning A2 to C1. Overall scores increase strictly monotonically across all 6/6 pairwise comparisons (100.0\% rank concordance).
 
@@ -256,7 +279,7 @@ Three concrete gaps remain. First, pure rule-based GEC prioritizes precision ove
 
 \section{Conclusion}
 
-We presented \code{writingwell-core}, a deterministic, zero-LLM Rust library unifying lexical, grammatical, syntactic, discourse, Prolog logic-gap, and scoring analysis in a single portable core with C FFI, GNU Emacs dynamic module, and WebAssembly targets. By embedding Princeton WordNet and an SLD-resolution Prolog engine directly inside the compiled binary, the system delivers high lexical coverage, zero-token offline execution, and transparent diagnostics suitable for real-time writing environments.
+We presented \code{writingwell-core}, a deterministic, zero-LLM Rust library unifying lexical, grammatical, syntactic, discourse, Prolog logic-gap, and scoring analysis in a single portable core with C FFI, GNU Emacs dynamic module, and WebAssembly targets. By embedding Princeton WordNet and the ISO-conforming Scryer Prolog WAM \cite{scryerprolog} directly inside the compiled binary, the system delivers high lexical coverage, zero-token offline execution, and transparent diagnostics suitable for real-time writing environments.
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}
