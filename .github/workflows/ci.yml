@@ -135,7 +135,7 @@ jobs:
       - name: Install wasm-bindgen-cli & wasm-pack
         uses: taiki-e/install-action@v2
         with:
-          tool: wasm-pack,wasm-bindgen-cli@0.2.121
+          tool: wasm-pack,wasm-bindgen-cli@0.2.130
       - name: Build release WASM packages
         run: |
           wasm-pack build crates/wasm --release --target web --out-dir pkg-web
