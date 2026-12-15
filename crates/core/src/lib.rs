@@ -20,6 +20,7 @@ pub mod prolog;
 pub mod scoring;
 pub mod syntax;
 pub mod thesaurus;
+pub mod unify;
 
 use std::path::Path;
 use std::sync::Arc;
