@@ -68,124 +68,6 @@ fn merge_duplicate_spans(issues: Vec<WritingIssue>) -> Vec<WritingIssue> {
     merged
 }
 
-/// Word token with character offsets inside `source`.
-struct WordToken {
-    start: usize,
-    end: usize,
-    lower: String,
-    followed_by_break: bool,
-}
-
-/// Tokenize ASCII words from `source`, noting clause-breaking punctuation after each word.
-fn extract_word_tokens(source: &[char]) -> Vec<WordToken> {
-    let mut tokens = Vec::new();
-    let len = source.len();
-    let mut i = 0;
-    while i < len {
-        if source.get(i).is_some_and(char::is_ascii_alphabetic) {
-            let start = i;
-            while i < len
-                && source
-                    .get(i)
-                    .is_some_and(|c| c.is_ascii_alphabetic() || *c == '\'')
-            {
-                i = i.saturating_add(1);
-            }
-            let end = i;
-            let lower: String = source
-                .get(start..end)
-                .unwrap_or(&[])
-                .iter()
-                .map(char::to_ascii_lowercase)
-                .collect();
-            let mut j = end;
-            let mut followed_by_break = false;
-            while j < len && source.get(j).is_some_and(|c| !c.is_ascii_alphabetic()) {
-                if source
-                    .get(j)
-                    .is_some_and(|c| matches!(c, '.' | '!' | '?' | ';' | ':' | ',' | '\n'))
-                {
-                    followed_by_break = true;
-                }
-                j = j.saturating_add(1);
-            }
-            tokens.push(WordToken {
-                start,
-                end,
-                lower,
-                followed_by_break,
-            });
-        } else {
-            i = i.saturating_add(1);
-        }
-    }
-    tokens
-}
-
-/// Detect singular distributive quantifier agreement errors such as
-/// `"Each of the modules have ..."` -> `"has"`.
-fn check_distributive_agreement(source: &[char]) -> Vec<WritingIssue> {
-    let tokens = extract_word_tokens(source);
-    let mut out = Vec::new();
-    let count = tokens.len();
-
-    for i in 0..count {
-        let Some(first) = tokens.get(i) else {
-            continue;
-        };
-        if first.followed_by_break
-            || !matches!(first.lower.as_str(), "each" | "one" | "neither" | "either")
-        {
-            continue;
-        }
-        let Some(second) = tokens.get(i.saturating_add(1)) else {
-            continue;
-        };
-        if second.lower != "of" || second.followed_by_break {
-            continue;
-        }
-        // Scan up to 4 subsequent tokens in the same clause for a plural finite verb.
-        let scan_start = i.saturating_add(2);
-        let scan_end = count.min(i.saturating_add(6));
-        for k in scan_start..scan_end {
-            let Some(tok) = tokens.get(k) else {
-                break;
-            };
-            let singular_fix = match tok.lower.as_str() {
-                "have" => Some("has"),
-                "are" => Some("is"),
-                "were" => Some("was"),
-                "do" => Some("does"),
-                _ => None,
-            };
-            if let Some(fix) = singular_fix {
-                let span: String = source
-                    .get(tok.start..tok.end)
-                    .unwrap_or(&[])
-                    .iter()
-                    .collect();
-                out.push(WritingIssue {
-                    kind: IssueKind::Syntax,
-                    category: String::from("Agreement"),
-                    start: tok.start,
-                    end: tok.end,
-                    span,
-                    fixes: vec![String::from(fix)],
-                    message: format!(
-                        "Singular distributive subject '{}' takes '{}'.",
-                        first.lower, fix
-                    ),
-                });
-                break;
-            }
-            if tok.followed_by_break || matches!(tok.lower.as_str(), "that" | "which" | "who") {
-                break;
-            }
-        }
-    }
-    out
-}
-
 /// Return `true` when `span` is a CamelCase/PascalCase identifier composed of
 /// dictionary words and optional single-letter uppercase suffixes/prefixes
 /// (e.g., `WritingWell`, `WordNet`, `LispM`, `ModelX`).
@@ -325,7 +207,10 @@ pub fn analyze_grammar(
         })
         .collect();
 
-    issues.extend(check_distributive_agreement(source));
+    issues.extend(crate::unify::analyze_unification(
+        source,
+        dictionary.as_ref(),
+    ));
     issues.sort_by_key(|issue| (issue.start, issue.end));
     merge_duplicate_spans(issues)
 }
