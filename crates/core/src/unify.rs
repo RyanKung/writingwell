@@ -465,7 +465,11 @@ fn check_copula_predicate(tokens: &[LexToken], source: &[char]) -> Vec<WritingIs
 
 /// Rule 4: Subject-verb number unification (distributive singular, coordinated
 /// `X and Y`, and plural noun + singular finite verb).
-fn check_subject_verb_agreement(tokens: &[LexToken], source: &[char]) -> Vec<WritingIssue> {
+fn check_subject_verb_agreement(
+    tokens: &[LexToken],
+    source: &[char],
+    dictionary: &FstDictionary,
+) -> Vec<WritingIssue> {
     let mut out = Vec::new();
     let count = tokens.len();
 
@@ -512,7 +516,7 @@ fn check_subject_verb_agreement(tokens: &[LexToken], source: &[char]) -> Vec<Wri
             }
         }
 
-        // 4b. Coordinated subject: "<Term1> and <Term2> <is|was|has>"
+        // 4b. Coordinated subject: "<Term1> and <Term2> <Adv*> <V-3sg|is|was|has>"
         if !tok.has_break()
             && (tok.features.is_noun || tok.features.is_verb_lemma)
             && !tok.features.is_conjunction
@@ -523,32 +527,46 @@ fn check_subject_verb_agreement(tokens: &[LexToken], source: &[char]) -> Vec<Wri
             && let Some(rhs) = tokens.get(i.saturating_add(2))
             && (rhs.features.is_noun || rhs.features.is_pronoun)
             && !rhs.has_break()
-            && let Some(verb) = tokens.get(i.saturating_add(3))
-            && let Some(plural_fix) = match verb.lower.as_str() {
-                "is" => Some("are"),
-                "was" => Some("were"),
-                "has" => Some("have"),
-                _ => None,
-            }
         {
+            let mut vk = i.saturating_add(3);
+            let mut adv_steps = 0usize;
+            while adv_steps < 2
+                && let Some(adv) = tokens.get(vk)
+                && is_verb_modifier_adverb(&adv.lower, adv.features)
+                && !adv.has_break()
+            {
+                vk = vk.saturating_add(1);
+                adv_steps = adv_steps.saturating_add(1);
+            }
             // Skip prepositional objects like "between A and B is..."
             let preceded_by_prep = i > 0
                 && tokens
                     .get(i.saturating_sub(1))
                     .is_some_and(|p| p.features.is_preposition && !p.has_break());
-            if !preceded_by_prep {
-                out.push(WritingIssue {
-                    kind: IssueKind::Syntax,
-                    category: String::from("Agreement"),
-                    start: verb.start,
-                    end: verb.end,
-                    span: verb.span_str(source),
-                    fixes: vec![String::from(plural_fix)],
-                    message: format!(
-                        "Coordinated subject '{} and {}' takes plural '{}'.",
-                        tok.lower, rhs.lower, plural_fix
-                    ),
-                });
+            if !preceded_by_prep && let Some(verb) = tokens.get(vk) {
+                let plural_fix = match verb.lower.as_str() {
+                    "is" => Some(String::from("are")),
+                    "was" => Some(String::from("were")),
+                    "has" => Some(String::from("have")),
+                    _ if verb.features.is_verb_3sg && !verb.features.is_verb_lemma => {
+                        stem_3sg_to_base(&verb.lower, dictionary)
+                    }
+                    _ => None,
+                };
+                if let Some(fix) = plural_fix {
+                    out.push(WritingIssue {
+                        kind: IssueKind::Syntax,
+                        category: String::from("Agreement"),
+                        start: verb.start,
+                        end: verb.end,
+                        span: verb.span_str(source),
+                        fixes: vec![fix.clone()],
+                        message: format!(
+                            "Coordinated subject '{} and {}' takes plural '{}'.",
+                            tok.lower, rhs.lower, fix
+                        ),
+                    });
+                }
             }
         }
     }
@@ -558,8 +576,9 @@ fn check_subject_verb_agreement(tokens: &[LexToken], source: &[char]) -> Vec<Wri
 /// Rule 5: Clause-boundary coordination (comma splice between independent clauses).
 fn check_comma_splice(tokens: &[LexToken], source: &[char]) -> Vec<WritingIssue> {
     let mut out = Vec::new();
-    let mut clause_has_finite_verb = false;
+    let mut sentence_has_finite_verb = false;
     let mut clause_is_subordinate = false;
+    let mut sentence_token_count = 0usize;
     let mut clause_token_count = 0usize;
 
     for i in 0..tokens.len() {
@@ -570,14 +589,16 @@ fn check_comma_splice(tokens: &[LexToken], source: &[char]) -> Vec<WritingIssue>
             clause_is_subordinate = true;
         }
         clause_token_count = clause_token_count.saturating_add(1);
+        sentence_token_count = sentence_token_count.saturating_add(1);
         if tok.features.is_finite_verb_candidate(&tok.lower) {
-            clause_has_finite_verb = true;
+            sentence_has_finite_verb = true;
         }
 
         match tok.punct_after {
             PunctBreak::ClauseStop => {
-                clause_has_finite_verb = false;
+                sentence_has_finite_verb = false;
                 clause_is_subordinate = false;
+                sentence_token_count = 0;
                 clause_token_count = 0;
             }
             PunctBreak::Comma => {
@@ -590,10 +611,15 @@ fn check_comma_splice(tokens: &[LexToken], source: &[char]) -> Vec<WritingIssue>
                     if is_contracted_clause_opener(&n.lower) {
                         return true;
                     }
-                    if n.lower == "there" && next2.is_some_and(|n2| is_copula(&n2.lower)) {
+                    // Uncontracted pronoun + copula ("it is", "they are", "we are", "there is")
+                    if matches!(
+                        n.lower.as_str(),
+                        "there" | "it" | "they" | "we" | "he" | "she" | "that"
+                    ) && next2.is_some_and(|n2| is_copula(&n2.lower))
+                    {
                         return true;
                     }
-                    // Direct finite clause opener: "all <noun> are", "we/they/I <verb>"
+                    // Direct finite clause opener: "all <noun> are/were"
                     if is_plural_determiner(&n.lower)
                         && tokens
                             .get(i.saturating_add(3))
@@ -604,9 +630,9 @@ fn check_comma_splice(tokens: &[LexToken], source: &[char]) -> Vec<WritingIssue>
                     false
                 });
 
-                if clause_has_finite_verb
+                if sentence_has_finite_verb
                     && !clause_is_subordinate
-                    && clause_token_count >= 3
+                    && sentence_token_count >= 3
                     && starts_independent
                     && let (Some(comma_idx), Some(next_tok)) = (tok.comma_pos, next)
                 {
@@ -628,7 +654,6 @@ fn check_comma_splice(tokens: &[LexToken], source: &[char]) -> Vec<WritingIssue>
                         ),
                     });
                 }
-                clause_has_finite_verb = false;
                 clause_is_subordinate = false;
                 clause_token_count = 0;
             }
@@ -645,7 +670,7 @@ pub fn analyze_unification(source: &[char], dictionary: &FstDictionary) -> Vec<W
     issues.extend(check_modal_vp(&tokens, source, dictionary));
     issues.extend(check_np_number(&tokens, source, dictionary));
     issues.extend(check_copula_predicate(&tokens, source));
-    issues.extend(check_subject_verb_agreement(&tokens, source));
+    issues.extend(check_subject_verb_agreement(&tokens, source, dictionary));
     issues.extend(check_comma_splice(&tokens, source));
     issues
 }
