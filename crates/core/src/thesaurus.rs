@@ -3,10 +3,11 @@
 //!
 //! All lexical data is compiled into `data/wordnet.tsv.zlib` (2.0 MiB, 74k+ synsets,
 //! 63k+ English lemmas, 3.1k+ antonym pairs, 5.4k+ morphological exceptions) and
-//! lazily inflated once via [`OnceLock`], requiring zero external files on native
-//! FFI, Emacs dynamic modules, and WebAssembly.
+//! lazily inflated once via [`OnceLock`] into a compact, zero-copy flat arena
+//! (~11 MiB total RAM, 5 contiguous allocations) so it fits comfortably inside
+//! constrained WebAssembly and Cloudflare Workers memory budgets.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::Read;
 use std::sync::OnceLock;
 
@@ -16,18 +17,99 @@ use crate::model::{PosTag, SynonymEntry};
 
 const WORDNET_ZLIB: &[u8] = include_bytes!("../data/wordnet.tsv.zlib");
 
+/// Byte range `[start, end)` indexing into `WordNetIndex::raw`.
+#[derive(Clone, Copy)]
+struct StrSpan {
+    start: u32,
+    end: u32,
+}
+
+impl StrSpan {
+    fn from_subslice(base: &str, sub: &str) -> Self {
+        let base_ptr = base.as_ptr() as usize;
+        let sub_ptr = sub.as_ptr() as usize;
+        let start = sub_ptr.saturating_sub(base_ptr);
+        let end = start.saturating_add(sub.len());
+        Self {
+            start: u32::try_from(start).unwrap_or(0),
+            end: u32::try_from(end).unwrap_or(0),
+        }
+    }
+
+    fn as_str(self, raw: &str) -> &str {
+        raw.get(self.start as usize..self.end as usize)
+            .unwrap_or("")
+    }
+}
+
 struct SynsetRecord {
+    id: u32,
     pos: PosTag,
     hypernym: Option<u32>,
-    members: Vec<String>,
-    gloss: String,
+    members: StrSpan,
+    gloss: StrSpan,
 }
 
 struct WordNetIndex {
-    synsets: HashMap<u32, SynsetRecord>,
-    lemma_to_synsets: HashMap<String, Vec<u32>>,
-    antonyms: HashMap<String, Vec<String>>,
-    exceptions: HashMap<String, String>,
+    raw: Box<str>,
+    synsets: Box<[SynsetRecord]>,
+    lemma_links: Box<[(StrSpan, u32)]>,
+    unique_lemma_count: usize,
+    antonyms: Box<[(StrSpan, StrSpan)]>,
+    exceptions: Box<[(StrSpan, StrSpan)]>,
+}
+
+impl WordNetIndex {
+    fn synset(&self, id: u32) -> Option<&SynsetRecord> {
+        self.synsets
+            .binary_search_by_key(&id, |rec| rec.id)
+            .ok()
+            .and_then(|idx| self.synsets.get(idx))
+    }
+
+    fn synset_ids(&self, lemma: &str) -> &[(StrSpan, u32)] {
+        let raw = &self.raw;
+        let start = self
+            .lemma_links
+            .partition_point(|(span, _)| span.as_str(raw) < lemma);
+        let tail = self.lemma_links.get(start..).unwrap_or(&[]);
+        let len = tail.partition_point(|(span, _)| span.as_str(raw) == lemma);
+        tail.get(..len).unwrap_or(&[])
+    }
+
+    fn has_lemma(&self, lemma: &str) -> bool {
+        !self.synset_ids(lemma).is_empty()
+    }
+
+    fn exception(&self, inflected: &str) -> Option<&str> {
+        let raw = &self.raw;
+        self.exceptions
+            .binary_search_by(|(k, _)| k.as_str(raw).cmp(inflected))
+            .ok()
+            .and_then(|idx| self.exceptions.get(idx))
+            .map(|(_, v)| v.as_str(raw))
+    }
+
+    fn antonyms_of(&self, lemma: &str) -> &[(StrSpan, StrSpan)] {
+        let raw = &self.raw;
+        let start = self
+            .antonyms
+            .partition_point(|(a, _)| a.as_str(raw) < lemma);
+        let tail = self.antonyms.get(start..).unwrap_or(&[]);
+        let len = tail.partition_point(|(a, _)| a.as_str(raw) == lemma);
+        tail.get(..len).unwrap_or(&[])
+    }
+
+    fn members_iter<'a>(&'a self, rec: &SynsetRecord) -> impl Iterator<Item = &'a str> {
+        rec.members
+            .as_str(&self.raw)
+            .split(',')
+            .filter(|w| !w.is_empty())
+    }
+
+    fn gloss_str(&self, rec: &SynsetRecord) -> &str {
+        rec.gloss.as_str(&self.raw)
+    }
 }
 
 static WORDNET: OnceLock<WordNetIndex> = OnceLock::new();
@@ -44,13 +126,14 @@ fn parse_pos(code: &str) -> PosTag {
 
 fn load_wordnet() -> WordNetIndex {
     let mut decoder = ZlibDecoder::new(WORDNET_ZLIB);
-    let mut raw = String::new();
-    let _ = decoder.read_to_string(&mut raw);
+    let mut raw_buf = String::with_capacity(8 * 1024 * 1024);
+    let _ = decoder.read_to_string(&mut raw_buf);
+    let raw: Box<str> = raw_buf.into_boxed_str();
 
-    let mut synsets: HashMap<u32, SynsetRecord> = HashMap::with_capacity(75_000);
-    let mut lemma_to_synsets: HashMap<String, Vec<u32>> = HashMap::with_capacity(65_000);
-    let mut antonyms: HashMap<String, Vec<String>> = HashMap::with_capacity(4_000);
-    let mut exceptions: HashMap<String, String> = HashMap::with_capacity(6_000);
+    let mut synsets: Vec<SynsetRecord> = Vec::with_capacity(75_000);
+    let mut lemma_links: Vec<(StrSpan, u32)> = Vec::with_capacity(145_000);
+    let mut antonyms: Vec<(StrSpan, StrSpan)> = Vec::with_capacity(7_000);
+    let mut exceptions: Vec<(StrSpan, StrSpan)> = Vec::with_capacity(6_000);
 
     for line in raw.lines() {
         let mut cols = line.split('\t');
@@ -76,50 +159,63 @@ fn load_wordnet() -> WordNetIndex {
                 } else {
                     hyp_s.parse::<u32>().ok()
                 };
-                let members: Vec<String> = words_s
-                    .split(',')
-                    .filter(|w| !w.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-                for member in &members {
-                    lemma_to_synsets.entry(member.clone()).or_default().push(id);
+                for member in words_s.split(',').filter(|w| !w.is_empty()) {
+                    lemma_links.push((StrSpan::from_subslice(&raw, member), id));
                 }
-                synsets.insert(
+                synsets.push(SynsetRecord {
                     id,
-                    SynsetRecord {
-                        pos: parse_pos(pos_s),
-                        hypernym,
-                        members,
-                        gloss: gloss_s.to_owned(),
-                    },
-                );
+                    pos: parse_pos(pos_s),
+                    hypernym,
+                    members: StrSpan::from_subslice(&raw, words_s),
+                    gloss: StrSpan::from_subslice(&raw, gloss_s),
+                });
             }
             "A" => {
                 if let (Some(w1), Some(w2)) = (cols.next(), cols.next()) {
-                    antonyms
-                        .entry(w1.to_owned())
-                        .or_default()
-                        .push(w2.to_owned());
-                    antonyms
-                        .entry(w2.to_owned())
-                        .or_default()
-                        .push(w1.to_owned());
+                    let s1 = StrSpan::from_subslice(&raw, w1);
+                    let s2 = StrSpan::from_subslice(&raw, w2);
+                    antonyms.push((s1, s2));
+                    antonyms.push((s2, s1));
                 }
             }
             "E" => {
                 if let (Some(inflected), Some(base)) = (cols.next(), cols.next()) {
-                    exceptions.insert(inflected.to_owned(), base.to_owned());
+                    exceptions.push((
+                        StrSpan::from_subslice(&raw, inflected),
+                        StrSpan::from_subslice(&raw, base),
+                    ));
                 }
             }
             _ => {}
         }
     }
 
+    synsets.sort_unstable_by_key(|rec| rec.id);
+    lemma_links.sort_unstable_by(|(a, id_a), (b, id_b)| {
+        a.as_str(&raw)
+            .cmp(b.as_str(&raw))
+            .then_with(|| id_a.cmp(id_b))
+    });
+    antonyms.sort_unstable_by(|(a, _), (b, _)| a.as_str(&raw).cmp(b.as_str(&raw)));
+    exceptions.sort_unstable_by(|(a, _), (b, _)| a.as_str(&raw).cmp(b.as_str(&raw)));
+
+    let mut unique_lemma_count = 0usize;
+    let mut prev: Option<&str> = None;
+    for (span, _) in &lemma_links {
+        let cur = span.as_str(&raw);
+        if prev != Some(cur) {
+            unique_lemma_count = unique_lemma_count.saturating_add(1);
+            prev = Some(cur);
+        }
+    }
+
     WordNetIndex {
-        synsets,
-        lemma_to_synsets,
-        antonyms,
-        exceptions,
+        raw,
+        synsets: synsets.into_boxed_slice(),
+        lemma_links: lemma_links.into_boxed_slice(),
+        unique_lemma_count,
+        antonyms: antonyms.into_boxed_slice(),
+        exceptions: exceptions.into_boxed_slice(),
     }
 }
 
@@ -143,7 +239,7 @@ const BASIC_WORDS: &[&str] = &[
 
 /// Return total number of unique lemmas indexed in the embedded WordNet database.
 pub fn vocabulary_size() -> usize {
-    index().lemma_to_synsets.len()
+    index().unique_lemma_count
 }
 
 /// Normalize an English word token using WordNet's irregular exception table
@@ -156,10 +252,10 @@ pub fn normalize_lemma(raw: &str) -> String {
         return lower;
     }
     let idx = index();
-    if let Some(base) = idx.exceptions.get(&lower) {
-        return base.clone();
+    if let Some(base) = idx.exception(&lower) {
+        return base.to_owned();
     }
-    if idx.lemma_to_synsets.contains_key(&lower) {
+    if idx.has_lemma(&lower) {
         return lower;
     }
     if lower.len() <= 3 {
@@ -169,7 +265,7 @@ pub fn normalize_lemma(raw: &str) -> String {
         && stem.len() >= 2
     {
         let cand = format!("{stem}y");
-        if idx.lemma_to_synsets.contains_key(&cand) {
+        if idx.has_lemma(&cand) {
             return cand;
         }
     }
@@ -177,17 +273,17 @@ pub fn normalize_lemma(raw: &str) -> String {
         && stem.len() >= 3
     {
         let cand_e = format!("{stem}e");
-        if idx.lemma_to_synsets.contains_key(&cand_e) {
+        if idx.has_lemma(&cand_e) {
             return cand_e;
         }
-        if idx.lemma_to_synsets.contains_key(stem) {
+        if idx.has_lemma(stem) {
             return stem.to_owned();
         }
         if stem.len() >= 4 {
             let bytes = stem.as_bytes();
             if bytes.last() == bytes.get(bytes.len().saturating_sub(2)) {
                 let dedup = stem.get(..stem.len().saturating_sub(1)).unwrap_or(stem);
-                if idx.lemma_to_synsets.contains_key(dedup) {
+                if idx.has_lemma(dedup) {
                     return dedup.to_owned();
                 }
             }
@@ -197,17 +293,17 @@ pub fn normalize_lemma(raw: &str) -> String {
         && stem.len() >= 3
     {
         let cand_e = format!("{stem}e");
-        if idx.lemma_to_synsets.contains_key(&cand_e) {
+        if idx.has_lemma(&cand_e) {
             return cand_e;
         }
-        if idx.lemma_to_synsets.contains_key(stem) {
+        if idx.has_lemma(stem) {
             return stem.to_owned();
         }
         if stem.len() >= 4 {
             let bytes = stem.as_bytes();
             if bytes.last() == bytes.get(bytes.len().saturating_sub(2)) {
                 let dedup = stem.get(..stem.len().saturating_sub(1)).unwrap_or(stem);
-                if idx.lemma_to_synsets.contains_key(dedup) {
+                if idx.has_lemma(dedup) {
                     return dedup.to_owned();
                 }
             }
@@ -215,7 +311,7 @@ pub fn normalize_lemma(raw: &str) -> String {
     }
     if let Some(stem) = lower.strip_suffix("es")
         && stem.len() >= 3
-        && idx.lemma_to_synsets.contains_key(stem)
+        && idx.has_lemma(stem)
     {
         return stem.to_owned();
     }
@@ -224,7 +320,7 @@ pub fn normalize_lemma(raw: &str) -> String {
         && !lower.ends_with("us")
         && !lower.ends_with("is")
         && stem.len() >= 3
-        && idx.lemma_to_synsets.contains_key(stem)
+        && idx.has_lemma(stem)
     {
         return stem.to_owned();
     }
@@ -234,26 +330,30 @@ pub fn normalize_lemma(raw: &str) -> String {
 /// Return true if `word` appears in the embedded WordNet index.
 pub fn has_synset(word: &str) -> bool {
     let norm = normalize_lemma(word);
-    index().lemma_to_synsets.contains_key(&norm)
+    index().has_lemma(&norm)
 }
 
 /// Return the primary gloss for `word` (preferring `preferred_pos` when given).
 pub fn lookup_definition(word: &str, preferred_pos: Option<PosTag>) -> Option<&'static str> {
     let idx = index();
     let norm = normalize_lemma(word);
-    let ids = idx.lemma_to_synsets.get(&norm)?;
+    let links = idx.synset_ids(&norm);
+    if links.is_empty() {
+        return None;
+    }
     if let Some(pos) = preferred_pos {
-        for id in ids {
-            if let Some(rec) = idx.synsets.get(id)
+        for &(_, id) in links {
+            if let Some(rec) = idx.synset(id)
                 && rec.pos == pos
             {
-                return Some(rec.gloss.as_str());
+                return Some(idx.gloss_str(rec));
             }
         }
     }
-    ids.first()
-        .and_then(|id| idx.synsets.get(id))
-        .map(|rec| rec.gloss.as_str())
+    links
+        .first()
+        .and_then(|&(_, id)| idx.synset(id))
+        .map(|rec| idx.gloss_str(rec))
 }
 
 /// Look up synonyms for `word`, prioritizing senses matching `preferred_pos`.
@@ -264,12 +364,13 @@ pub fn lookup_synonyms(
 ) -> Vec<SynonymEntry> {
     let idx = index();
     let norm = normalize_lemma(word);
-    let Some(ids) = idx.lemma_to_synsets.get(&norm) else {
+    let links = idx.synset_ids(&norm);
+    if links.is_empty() {
         return Vec::new();
-    };
+    }
 
     let mut matching: Vec<&SynsetRecord> =
-        ids.iter().filter_map(|id| idx.synsets.get(id)).collect();
+        links.iter().filter_map(|&(_, id)| idx.synset(id)).collect();
 
     if let Some(pos) = preferred_pos {
         matching.sort_by_key(|rec| usize::from(rec.pos != pos));
@@ -280,15 +381,16 @@ pub fn lookup_synonyms(
     seen.insert(norm);
 
     for rec in matching {
-        for member in &rec.members {
+        let gloss = idx.gloss_str(rec);
+        for member in idx.members_iter(rec) {
             if results.len() >= limit {
                 return results;
             }
-            if seen.insert(member.clone()) {
+            if seen.insert(member.to_owned()) {
                 results.push(SynonymEntry {
-                    word: member.clone(),
+                    word: member.to_owned(),
                     pos: rec.pos,
-                    gloss: rec.gloss.clone(),
+                    gloss: gloss.to_owned(),
                 });
             }
         }
@@ -296,14 +398,14 @@ pub fn lookup_synonyms(
 
     // If direct synsets yielded fewer than `limit` items, fall back to direct hypernym lemmas.
     if results.len() < limit {
-        for id in ids {
-            let Some(rec) = idx.synsets.get(id) else {
+        for &(_, id) in links {
+            let Some(rec) = idx.synset(id) else {
                 continue;
             };
             let Some(hyp_id) = rec.hypernym else {
                 continue;
             };
-            let Some(hyp) = idx.synsets.get(&hyp_id) else {
+            let Some(hyp) = idx.synset(hyp_id) else {
                 continue;
             };
             if let Some(pos) = preferred_pos
@@ -311,15 +413,16 @@ pub fn lookup_synonyms(
             {
                 continue;
             }
-            for member in &hyp.members {
+            let gloss = idx.gloss_str(hyp);
+            for member in idx.members_iter(hyp) {
                 if results.len() >= limit {
                     return results;
                 }
-                if seen.insert(member.clone()) {
+                if seen.insert(member.to_owned()) {
                     results.push(SynonymEntry {
-                        word: member.clone(),
+                        word: member.to_owned(),
                         pos: hyp.pos,
-                        gloss: hyp.gloss.clone(),
+                        gloss: gloss.to_owned(),
                     });
                 }
             }
@@ -338,26 +441,27 @@ pub fn are_synonyms(a: &str, b: &str) -> bool {
         return true;
     }
     let idx = index();
-    let (Some(ids_a), Some(ids_b)) = (idx.lemma_to_synsets.get(&na), idx.lemma_to_synsets.get(&nb))
-    else {
+    let links_a = idx.synset_ids(&na);
+    let links_b = idx.synset_ids(&nb);
+    if links_a.is_empty() || links_b.is_empty() {
         return false;
-    };
+    }
 
-    let set_b: HashSet<u32> = ids_b.iter().copied().collect();
-    for &id_a in ids_a {
+    let set_b: HashSet<u32> = links_b.iter().map(|&(_, id)| id).collect();
+    for &(_, id_a) in links_a {
         if set_b.contains(&id_a) {
             return true;
         }
-        if let Some(rec_a) = idx.synsets.get(&id_a)
+        if let Some(rec_a) = idx.synset(id_a)
             && let Some(hyp_a) = rec_a.hypernym
             && set_b.contains(&hyp_a)
         {
             return true;
         }
     }
-    let set_a: HashSet<u32> = ids_a.iter().copied().collect();
-    for &id_b in ids_b {
-        if let Some(rec_b) = idx.synsets.get(&id_b)
+    let set_a: HashSet<u32> = links_a.iter().map(|&(_, id)| id).collect();
+    for &(_, id_b) in links_b {
+        if let Some(rec_b) = idx.synset(id_b)
             && let Some(hyp_b) = rec_b.hypernym
             && set_a.contains(&hyp_b)
         {
@@ -375,21 +479,24 @@ pub fn are_antonyms(a: &str, b: &str) -> bool {
         return false;
     }
     let idx = index();
-    if let Some(ants) = idx.antonyms.get(&na)
-        && ants.iter().any(|x| x == &nb)
+    let raw = &idx.raw;
+    if idx
+        .antonyms_of(&na)
+        .iter()
+        .any(|&(_, ant)| ant.as_str(raw) == nb)
     {
         return true;
     }
     // Also check one-hop synonym-to-antonym expansion for direct synset members.
-    if let Some(ids_a) = idx.lemma_to_synsets.get(&na) {
-        for id in ids_a.iter().take(3) {
-            if let Some(rec) = idx.synsets.get(id) {
-                for m in &rec.members {
-                    if let Some(ants) = idx.antonyms.get(m)
-                        && ants.iter().any(|x| x == &nb)
-                    {
-                        return true;
-                    }
+    for &(_, id) in idx.synset_ids(&na).iter().take(3) {
+        if let Some(rec) = idx.synset(id) {
+            for m in idx.members_iter(rec) {
+                if idx
+                    .antonyms_of(m)
+                    .iter()
+                    .any(|&(_, ant)| ant.as_str(raw) == nb)
+                {
+                    return true;
                 }
             }
         }

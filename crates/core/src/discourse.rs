@@ -8,11 +8,14 @@ use crate::thesaurus::{are_antonyms, are_synonyms};
 const CONNECTOR_CUES: &[(&str, ConnectorKind)] = &[
     ("for example", ConnectorKind::Example),
     ("for instance", ConnectorKind::Example),
+    ("such as", ConnectorKind::Example),
     ("as a result", ConnectorKind::Effect),
     ("in conclusion", ConnectorKind::Effect),
+    ("in summary", ConnectorKind::Effect),
     ("on the other hand", ConnectorKind::Contrast),
     ("in contrast", ConnectorKind::Contrast),
     ("in addition", ConnectorKind::Addition),
+    ("above that", ConnectorKind::Addition),
     ("therefore", ConnectorKind::Effect),
     ("consequently", ConnectorKind::Effect),
     ("thus", ConnectorKind::Effect),
@@ -25,22 +28,45 @@ const CONNECTOR_CUES: &[(&str, ConnectorKind)] = &[
     ("although", ConnectorKind::Contrast),
     ("though", ConnectorKind::Contrast),
     ("whereas", ConnectorKind::Contrast),
+    ("instead", ConnectorKind::Contrast),
+    ("otherwise", ConnectorKind::Contrast),
     ("but", ConnectorKind::Contrast),
     ("yet", ConnectorKind::Contrast),
     ("moreover", ConnectorKind::Addition),
     ("furthermore", ConnectorKind::Addition),
     ("additionally", ConnectorKind::Addition),
+    ("besides", ConnectorKind::Addition),
     ("if", ConnectorKind::Condition),
     ("unless", ConnectorKind::Condition),
 ];
 
-const INITIAL_ANAPHORA: &[&str] = &["this", "these", "it", "they", "such", "that", "those"];
+/// Sentence-initial-only discourse cues (avoiding mid-sentence false matches like "so good").
+const INITIAL_ONLY_CUES: &[(&str, ConnectorKind)] = &[
+    ("so", ConnectorKind::Effect),
+    ("and", ConnectorKind::Addition),
+    ("also", ConnectorKind::Addition),
+    ("another", ConnectorKind::Addition),
+    ("still", ConnectorKind::Addition),
+];
+
+const INITIAL_ANAPHORA: &[&str] = &[
+    "this", "these", "it", "they", "such", "that", "those", "them",
+];
 
 /// Detect a leading or prominent discourse connector in `sentence`.
 fn detect_connector(sentence: &SentenceSyntax) -> Option<DiscourseConnector> {
     let lower = sentence.text.to_ascii_lowercase();
     for &(cue, kind) in CONNECTOR_CUES {
         if starts_with_cue(&lower, cue) || contains_clause_cue(&lower, cue) {
+            return Some(DiscourseConnector {
+                sentence_id: sentence.id.clone(),
+                kind,
+                cue: cue.to_owned(),
+            });
+        }
+    }
+    for &(cue, kind) in INITIAL_ONLY_CUES {
+        if starts_with_cue(&lower, cue) {
             return Some(DiscourseConnector {
                 sentence_id: sentence.id.clone(),
                 kind,
@@ -64,19 +90,20 @@ fn contains_clause_cue(lower: &str, cue: &str) -> bool {
     lower.contains(&needle) || lower.contains(&format!("; {cue} "))
 }
 
-/// Detect sentence-initial demonstrative/pronoun anaphora requiring a prior antecedent.
+/// Detect sentence-opening demonstrative/pronoun anaphora (within the first 3 words,
+/// covering phrases like `"For that, ..."`, `"Some of them ..."`, `"At that time ..."`,
+/// `"Normally this ..."`).
 fn detect_initial_anaphora(sentence: &SentenceSyntax) -> Option<AnaphoraRef> {
-    let first_word = sentence
-        .text
-        .split_whitespace()
-        .next()?
-        .trim_matches(|c: char| !c.is_ascii_alphabetic())
-        .to_ascii_lowercase();
-    if INITIAL_ANAPHORA.contains(&first_word.as_str()) {
-        return Some(AnaphoraRef {
-            sentence_id: sentence.id.clone(),
-            token: first_word,
-        });
+    for raw_word in sentence.text.split_whitespace().take(3) {
+        let word = raw_word
+            .trim_matches(|c: char| !c.is_ascii_alphabetic())
+            .to_ascii_lowercase();
+        if INITIAL_ANAPHORA.contains(&word.as_str()) {
+            return Some(AnaphoraRef {
+                sentence_id: sentence.id.clone(),
+                token: word,
+            });
+        }
     }
     None
 }
@@ -149,8 +176,11 @@ pub fn analyze_discourse(syntax: &SyntaxReport) -> DiscourseReport {
             }
             if j == i + 1 {
                 adjacent_same_para += 1;
+                let has_any_sem = has_sem || semantic_links.iter().any(|(_, dst)| dst == &later.id);
+                let has_any_ant = has_ant || antonym_links.iter().any(|(_, dst)| dst == &later.id);
                 let has_conn = connectors.iter().any(|c| c.sentence_id == later.id);
-                if has_sem || has_ant || has_conn {
+                let has_ana = anaphora.iter().any(|a| a.sentence_id == later.id);
+                if has_any_sem || has_any_ant || has_conn || has_ana {
                     cohesive_pairs += 1;
                 }
             }

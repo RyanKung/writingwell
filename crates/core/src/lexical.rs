@@ -1,6 +1,6 @@
 //! Lexical analysis layer: word counts, diversity, overuse, and context-aware synonyms.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use harper_core::spell::Dictionary;
 use harper_core::{Document, TokenKind};
@@ -36,6 +36,43 @@ pub fn pos_from_token_kind(kind: &TokenKind) -> PosTag {
     }
 }
 
+/// Compute Moving-Average Type-Token Ratio (MATTR) over a fixed `window` size
+/// so lexical diversity stays invariant across short and long documents.
+fn compute_mattr(words: &[String], window: usize) -> f64 {
+    let n = words.len();
+    if n == 0 {
+        return 0.0;
+    }
+    if n <= window {
+        let mut counts: HashMap<&str, usize> = HashMap::with_capacity(n);
+        for w in words {
+            *counts.entry(w.as_str()).or_insert(0) += 1;
+        }
+        return counts.len() as f64 / n as f64;
+    }
+    let mut counts: HashMap<&str, usize> = HashMap::with_capacity(window);
+    for w in words.iter().take(window) {
+        *counts.entry(w.as_str()).or_insert(0) += 1;
+    }
+    let mut sum_ttr = counts.len() as f64 / window as f64;
+    let windows = n.saturating_sub(window).saturating_add(1);
+    for i in window..n {
+        if let Some(leaving) = words.get(i.saturating_sub(window))
+            && let Some(c) = counts.get_mut(leaving.as_str())
+        {
+            *c = c.saturating_sub(1);
+            if *c == 0 {
+                counts.remove(leaving.as_str());
+            }
+        }
+        if let Some(entering) = words.get(i) {
+            *counts.entry(entering.as_str()).or_insert(0) += 1;
+        }
+        sum_ttr += counts.len() as f64 / window as f64;
+    }
+    sum_ttr / windows as f64
+}
+
 /// Analyze lexical statistics from a Harper [`Document`] and collected issues.
 pub fn analyze_lexical(doc: &Document, issues: &[WritingIssue]) -> LexicalReport {
     let source = doc.get_source();
@@ -43,6 +80,7 @@ pub fn analyze_lexical(doc: &Document, issues: &[WritingIssue]) -> LexicalReport
     let mut content_count = 0usize;
     let mut advanced_count = 0usize;
     let mut frequencies: BTreeMap<String, usize> = BTreeMap::new();
+    let mut token_seq: Vec<String> = Vec::new();
 
     for token in doc.tokens() {
         if !matches!(token.kind, TokenKind::Word(_)) {
@@ -55,6 +93,7 @@ pub fn analyze_lexical(doc: &Document, issues: &[WritingIssue]) -> LexicalReport
         }
         word_count += 1;
         *frequencies.entry(lower.clone()).or_insert(0) += 1;
+        token_seq.push(lower.clone());
         if !is_basic_word(&lower) {
             content_count += 1;
             if is_advanced_word(&lower) {
@@ -64,11 +103,7 @@ pub fn analyze_lexical(doc: &Document, issues: &[WritingIssue]) -> LexicalReport
     }
 
     let unique_words = frequencies.len();
-    let type_token_ratio = if word_count == 0 {
-        0.0
-    } else {
-        unique_words as f64 / word_count as f64
-    };
+    let type_token_ratio = compute_mattr(&token_seq, 50);
     let advanced_ratio = if content_count == 0 {
         0.0
     } else {

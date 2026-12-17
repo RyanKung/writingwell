@@ -18,7 +18,7 @@
 //!    solely by a comma without a coordinator or subordinator form a comma
 //!    splice.
 
-use harper_core::spell::{Dictionary, FstDictionary};
+use harper_core::spell::Dictionary;
 
 use crate::model::{IssueKind, WritingIssue};
 
@@ -52,7 +52,7 @@ struct LexFeatures {
 
 impl LexFeatures {
     /// Extract lexical features for `lower` from `dictionary`.
-    fn from_dict(lower: &str, dictionary: &FstDictionary) -> Self {
+    fn from_dict(lower: &str, dictionary: &impl Dictionary) -> Self {
         let Some(meta) = dictionary.get_word_metadata_str(lower) else {
             return Self::default();
         };
@@ -170,7 +170,7 @@ fn is_verb_modifier_adverb(lower: &str, feat: LexFeatures) -> bool {
 }
 
 /// Tokenize `source` into lexical tokens annotated with `dictionary` features.
-fn tokenize_lex(source: &[char], dictionary: &FstDictionary) -> Vec<LexToken> {
+fn tokenize_lex(source: &[char], dictionary: &impl Dictionary) -> Vec<LexToken> {
     let mut tokens = Vec::new();
     let len = source.len();
     let mut i = 0;
@@ -226,7 +226,7 @@ fn tokenize_lex(source: &[char], dictionary: &FstDictionary) -> Vec<LexToken> {
 }
 
 /// Derive a dictionary-verified base verb from a 3rd-person singular `-s` form.
-fn stem_3sg_to_base(lower: &str, dictionary: &FstDictionary) -> Option<String> {
+fn stem_3sg_to_base(lower: &str, dictionary: &impl Dictionary) -> Option<String> {
     let candidates: Vec<String> = if let Some(stem) = lower.strip_suffix("ies") {
         vec![format!("{stem}y")]
     } else if let Some(stem) = lower.strip_suffix("es") {
@@ -245,7 +245,7 @@ fn stem_3sg_to_base(lower: &str, dictionary: &FstDictionary) -> Option<String> {
 }
 
 /// Derive a dictionary-verified plural noun from a singular noun.
-fn pluralize_noun(lower: &str, dictionary: &FstDictionary) -> Option<String> {
+fn pluralize_noun(lower: &str, dictionary: &impl Dictionary) -> Option<String> {
     let candidates = if lower.ends_with('s')
         || lower.ends_with('x')
         || lower.ends_with('z')
@@ -270,7 +270,7 @@ fn pluralize_noun(lower: &str, dictionary: &FstDictionary) -> Option<String> {
 fn check_modal_vp(
     tokens: &[LexToken],
     source: &[char],
-    dictionary: &FstDictionary,
+    dictionary: &impl Dictionary,
 ) -> Vec<WritingIssue> {
     let mut out = Vec::new();
     for i in 0..tokens.len() {
@@ -326,7 +326,7 @@ fn check_modal_vp(
 fn check_np_number(
     tokens: &[LexToken],
     source: &[char],
-    dictionary: &FstDictionary,
+    dictionary: &impl Dictionary,
 ) -> Vec<WritingIssue> {
     let mut out = Vec::new();
     for i in 0..tokens.len() {
@@ -468,7 +468,7 @@ fn check_copula_predicate(tokens: &[LexToken], source: &[char]) -> Vec<WritingIs
 fn check_subject_verb_agreement(
     tokens: &[LexToken],
     source: &[char],
-    dictionary: &FstDictionary,
+    dictionary: &impl Dictionary,
 ) -> Vec<WritingIssue> {
     let mut out = Vec::new();
     let count = tokens.len();
@@ -569,6 +569,79 @@ fn check_subject_verb_agreement(
                 }
             }
         }
+
+        // 4c. Plural NP subject across an optional prepositional phrase:
+        // "all nodes in the network works" -> "work", "many servers on the edge is" -> "are"
+        if !tok.has_break()
+            && is_plural_determiner(&tok.lower)
+            && let Some(head) = tokens.get(i.saturating_add(1))
+            && head.features.is_plural_noun
+            && !head.has_break()
+        {
+            let mut k = i.saturating_add(2);
+            // Skip one optional prepositional phrase: Prep + Det? + Adj* + Noun
+            if let Some(prep) = tokens.get(k)
+                && prep.features.is_preposition
+                && !prep.has_break()
+            {
+                k = k.saturating_add(1);
+                let mut pp_steps = 0usize;
+                while pp_steps < 4
+                    && let Some(p_tok) = tokens.get(k)
+                    && !p_tok.has_break()
+                    && (p_tok.features.is_determiner
+                        || p_tok.features.is_adjective
+                        || p_tok.features.is_noun)
+                {
+                    let is_noun = p_tok.features.is_noun
+                        && !p_tok.features.is_determiner
+                        && !p_tok.features.is_adjective;
+                    k = k.saturating_add(1);
+                    pp_steps = pp_steps.saturating_add(1);
+                    if is_noun {
+                        break;
+                    }
+                }
+            }
+            // Skip optional verb-modifying adverbs
+            let mut adv_steps = 0usize;
+            while adv_steps < 2
+                && let Some(adv) = tokens.get(k)
+                && is_verb_modifier_adverb(&adv.lower, adv.features)
+                && !adv.has_break()
+            {
+                k = k.saturating_add(1);
+                adv_steps = adv_steps.saturating_add(1);
+            }
+            if let Some(verb) = tokens.get(k) {
+                let plural_fix = match verb.lower.as_str() {
+                    "is" => Some(String::from("are")),
+                    "was" => Some(String::from("were")),
+                    "has" => Some(String::from("have")),
+                    _ if verb.features.is_verb_3sg
+                        && !verb.features.is_verb_lemma
+                        && !verb.features.is_adjective =>
+                    {
+                        stem_3sg_to_base(&verb.lower, dictionary)
+                    }
+                    _ => None,
+                };
+                if let Some(fix) = plural_fix {
+                    out.push(WritingIssue {
+                        kind: IssueKind::Syntax,
+                        category: String::from("Agreement"),
+                        start: verb.start,
+                        end: verb.end,
+                        span: verb.span_str(source),
+                        fixes: vec![fix.clone()],
+                        message: format!(
+                            "Plural subject '{} {}' takes plural verb '{}'.",
+                            tok.lower, head.lower, fix
+                        ),
+                    });
+                }
+            }
+        }
     }
     out
 }
@@ -611,12 +684,18 @@ fn check_comma_splice(tokens: &[LexToken], source: &[char]) -> Vec<WritingIssue>
                     if is_contracted_clause_opener(&n.lower) {
                         return true;
                     }
-                    // Uncontracted pronoun + copula ("it is", "they are", "we are", "there is")
+                    // Uncontracted pronoun + finite auxiliary/copula ("it is", "they have", "there is")
                     if matches!(
                         n.lower.as_str(),
                         "there" | "it" | "they" | "we" | "he" | "she" | "that"
-                    ) && next2.is_some_and(|n2| is_copula(&n2.lower))
-                    {
+                    ) && next2.is_some_and(|n2| {
+                        is_copula(&n2.lower)
+                            || matches!(
+                                n2.lower.as_str(),
+                                "have" | "has" | "had" | "do" | "does" | "did"
+                            )
+                            || is_modal(&n2.lower)
+                    }) {
                         return true;
                     }
                     // Direct finite clause opener: "all <noun> are/were"
@@ -664,7 +743,7 @@ fn check_comma_splice(tokens: &[LexToken], source: &[char]) -> Vec<WritingIssue>
 }
 
 /// Run all five formal lexical feature-structure unification rules over `source`.
-pub fn analyze_unification(source: &[char], dictionary: &FstDictionary) -> Vec<WritingIssue> {
+pub fn analyze_unification(source: &[char], dictionary: &impl Dictionary) -> Vec<WritingIssue> {
     let tokens = tokenize_lex(source, dictionary);
     let mut issues = Vec::new();
     issues.extend(check_modal_vp(&tokens, source, dictionary));
@@ -677,10 +756,12 @@ pub fn analyze_unification(source: &[char], dictionary: &FstDictionary) -> Vec<W
 
 #[cfg(test)]
 mod tests {
+    use harper_core::spell::MutableDictionary;
+
     use super::*;
 
     fn run(text: &str) -> Vec<WritingIssue> {
-        let dict = FstDictionary::curated();
+        let dict = MutableDictionary::curated();
         let chars: Vec<char> = text.chars().collect();
         analyze_unification(&chars, dict.as_ref())
     }
