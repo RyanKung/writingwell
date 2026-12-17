@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use harper_core::linting::{LintGroup, LintKind, Linter, Suggestion};
-use harper_core::spell::{Dictionary, FstDictionary};
+use harper_core::spell::{Dictionary, MutableDictionary};
 use harper_core::{Dialect, Document};
 
 use crate::model::{IssueKind, WritingIssue};
@@ -68,10 +68,18 @@ fn merge_duplicate_spans(issues: Vec<WritingIssue>) -> Vec<WritingIssue> {
     merged
 }
 
+/// Return `true` when `span` is an ALL-CAPS technical acronym of 2-6 uppercase
+/// ASCII letters, optionally pluralized with a trailing lowercase `s`
+/// (e.g., `DHT`, `KAD`, `IPFS`, `ECC`, `WASM`, `NATs`, `URLs`, `CRDTs`).
+fn is_technical_acronym(span: &str) -> bool {
+    let core = span.strip_suffix('s').unwrap_or(span);
+    (2..=6).contains(&core.len()) && core.bytes().all(|b| b.is_ascii_uppercase())
+}
+
 /// Return `true` when `span` is a CamelCase/PascalCase identifier composed of
 /// dictionary words and optional single-letter uppercase suffixes/prefixes
 /// (e.g., `WritingWell`, `WordNet`, `LispM`, `ModelX`).
-fn is_camelcase_compound(span: &str, dictionary: &FstDictionary) -> bool {
+fn is_camelcase_compound(span: &str, dictionary: &impl Dictionary) -> bool {
     if span.len() < 4 || !span.chars().all(|c| c.is_ascii_alphabetic()) {
         return false;
     }
@@ -110,7 +118,7 @@ fn is_camelcase_compound(span: &str, dictionary: &FstDictionary) -> bool {
 
 /// If `span` is a closed compound of two valid dictionary words (each >= 3 chars),
 /// return the most balanced space-separated split (e.g., `"Writingwell"` -> `"Writing well"`).
-fn split_closed_compound(span: &str, dictionary: &FstDictionary) -> Option<String> {
+fn split_closed_compound(span: &str, dictionary: &impl Dictionary) -> Option<String> {
     if span.len() < 6 || !span.chars().all(|c| c.is_ascii_alphabetic()) {
         return None;
     }
@@ -145,7 +153,7 @@ fn split_closed_compound(span: &str, dictionary: &FstDictionary) -> Option<Strin
 /// Run Harper's curated English linter group over `doc` and return structured issues.
 pub fn analyze_grammar(
     doc: &Document,
-    dictionary: Arc<FstDictionary>,
+    dictionary: Arc<MutableDictionary>,
     dialect: Dialect,
 ) -> Vec<WritingIssue> {
     let mut linter = LintGroup::new_curated(Arc::clone(&dictionary), dialect);
@@ -163,7 +171,8 @@ pub fn analyze_grammar(
             }
             let span = lint.get_str(source);
             if lint.lint_kind == LintKind::Spelling
-                && is_camelcase_compound(&span, dictionary.as_ref())
+                && (is_camelcase_compound(&span, dictionary.as_ref())
+                    || is_technical_acronym(&span))
             {
                 return None;
             }
@@ -221,7 +230,7 @@ mod tests {
 
     #[test]
     fn ignores_single_letter_hyphenated_prefix() {
-        let dict = FstDictionary::curated();
+        let dict = MutableDictionary::curated();
         let doc = Document::new_plain_english(
             "The parser converts deterministic S-expressions into typed structures.",
             &dict,
@@ -232,7 +241,7 @@ mod tests {
 
     #[test]
     fn merges_duplicate_span_issues() {
-        let dict = FstDictionary::curated();
+        let dict = MutableDictionary::curated();
         let doc = Document::new_plain_english(
             "Their is a seperate module for parsing expressions.",
             &dict,
@@ -244,7 +253,7 @@ mod tests {
 
     #[test]
     fn catches_distributive_quantifier_agreement() {
-        let dict = FstDictionary::curated();
+        let dict = MutableDictionary::curated();
         let doc =
             Document::new_plain_english("Each of the modules have its own test suite.", &dict);
         let issues = analyze_grammar(&doc, dict, Dialect::American);
@@ -258,7 +267,7 @@ mod tests {
 
     #[test]
     fn ignores_camelcase_dictionary_compounds() {
-        let dict = FstDictionary::curated();
+        let dict = MutableDictionary::curated();
         let doc = Document::new_plain_english(
             "WritingWell and LispM use WordNet for lexical lookup, while WritngWell and WritngM are misspelled.",
             &dict,
@@ -279,7 +288,7 @@ mod tests {
 
     #[test]
     fn suggests_space_split_for_closed_compound_words() {
-        let dict = FstDictionary::curated();
+        let dict = MutableDictionary::curated();
         let doc = Document::new_plain_english("Writingwell improves prose.", &dict);
         let issues = analyze_grammar(&doc, dict, Dialect::American);
         let issue = issues.iter().find(|i| i.span == "Writingwell");

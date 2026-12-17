@@ -21,6 +21,7 @@ has_premise_link(S) :-
 
 logic_gap(S, unsupported_conclusion, "Conclusion connector without preceding premise") :-
     connector(S, effect, _),
+    sentence(S, p1, pos1),
     \+ prev_sentence(_, S).
 
 logic_gap(S, unsupported_conclusion, "Conclusion has no semantic link to prior premise") :-
@@ -47,9 +48,10 @@ logic_gap(S, broken_contrast, "Contrast connector without polarity flip, antonym
     claim(S, _, _, _, _),
     \+ has_contrast_signal(Prev, S).
 
-% 3. Dangling reference
+% 3. Dangling reference (only when opening the document without prior paragraphs)
 logic_gap(S, dangling_reference, "Sentence-initial reference lacks a prior sentence antecedent") :-
     anaphora(S, _),
+    sentence(S, p1, pos1),
     \+ prev_sentence(_, S).
 
 logic_gap(S, dangling_reference, "Sentence-initial reference has no entity in prior sentence") :-
@@ -57,13 +59,12 @@ logic_gap(S, dangling_reference, "Sentence-initial reference has no entity in pr
     prev_sentence(Prev, S),
     \+ has_entity(Prev, _).
 
-% 4. Topic drift
+% 4. Topic drift (checks semantic/antonym link to ANY earlier sentence in the paragraph)
 logic_gap(S, topic_drift, "Abrupt topic shift with neither shared concepts nor transition marker") :-
-    prev_sentence(Prev, S),
-    has_entity(Prev, _),
+    prev_sentence(_, S),
     has_entity(S, _),
-    \+ semantic_link(Prev, S),
-    \+ antonym_link(Prev, S),
+    \+ semantic_link(_, S),
+    \+ antonym_link(_, S),
     \+ connector(S, _, _),
     \+ anaphora(S, _).
 
@@ -298,7 +299,7 @@ fn infer_logic_gaps_scryer(program: &str) -> Result<Vec<LogicGap>, WritingWellEr
 
 #[cfg(test)]
 mod tests {
-    use harper_core::spell::FstDictionary;
+    use harper_core::spell::MutableDictionary;
 
     use super::*;
     use crate::discourse::analyze_discourse;
@@ -306,7 +307,7 @@ mod tests {
 
     #[test]
     fn scryer_detects_all_six_builtin_logic_gap_classes() -> Result<(), WritingWellError> {
-        let dict = FstDictionary::curated();
+        let dict = MutableDictionary::curated();
         let cases = [
             ("This proves our point.", LogicGapKind::DanglingReference),
             (
@@ -346,7 +347,7 @@ mod tests {
     #[test]
     fn scryer_supports_iso_prolog_custom_rules_with_findall_and_arithmetic()
     -> Result<(), WritingWellError> {
-        let dict = FstDictionary::curated();
+        let dict = MutableDictionary::curated();
         let text = "Caching reduces latency. Caching reduces latency. Caching reduces latency.";
         let syntax = analyze_syntax(text, dict.as_ref());
         let discourse = analyze_discourse(&syntax);
@@ -369,7 +370,7 @@ logic_gap(S, repeated_claim, "Paragraph repeats the same subject-verb claim at l
 
     #[test]
     fn scryer_scales_cleanly_on_long_documents() -> Result<(), WritingWellError> {
-        let dict = FstDictionary::curated();
+        let dict = MutableDictionary::curated();
         let mut text = String::new();
         for i in 0..200 {
             if i > 0 {

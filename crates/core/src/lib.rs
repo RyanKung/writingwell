@@ -26,7 +26,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bclr::{Effect, GateVerdict, OracleSource, RunId};
-use harper_core::spell::FstDictionary;
+use harper_core::spell::MutableDictionary;
 use harper_core::{Dialect, Document};
 
 use crate::continual::{
@@ -54,7 +54,7 @@ const CONFUSABLE_TOKENS: &[&str] = &[
 /// Thread-safe WritingWell engine holding the curated dictionary, optional
 /// custom Prolog rules, and optional BCLR-backed multi-task neural model.
 pub struct Engine {
-    dictionary: Arc<FstDictionary>,
+    dictionary: Arc<MutableDictionary>,
     dialect: Dialect,
     extra_prolog_rules: Option<String>,
     adaptive_ml: Option<AdaptiveWritingModel>,
@@ -70,7 +70,7 @@ impl Engine {
     /// Create a new engine with Harper's curated American English dictionary.
     pub fn new() -> Self {
         Self {
-            dictionary: FstDictionary::curated(),
+            dictionary: MutableDictionary::curated(),
             dialect: Dialect::American,
             extra_prolog_rules: None,
             adaptive_ml: None,
