@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 /// Supported serialized output formats for FFI and CLI callers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OutputFormat {
-    /// Deterministic Lisp S-expression compatible with `lispm-writtingwell`.
+    /// Deterministic Lisp S-expression compatible with `lispm-writingwell`.
     Sexp,
     /// Structured JSON document.
     Json,
