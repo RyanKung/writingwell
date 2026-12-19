@@ -101,7 +101,7 @@ fn format_metrics_sexp(report: &AnalysisReport) -> Vec<String> {
 }
 
 /// Format a full [`AnalysisReport`] as a deterministic S-expression compatible
-/// with `lispm-writtingwell` (including lexical, syntax, discourse, logic-gap,
+/// with `lispm-writingwell` (including lexical, syntax, discourse, logic-gap,
 /// and score forms).
 pub fn format_analysis_sexp(report: &AnalysisReport) -> String {
     let mut parts = Vec::new();
@@ -127,7 +127,7 @@ pub fn format_analysis_sexp(report: &AnalysisReport) -> String {
 }
 
 /// Format a [`SynonymReport`] as a deterministic S-expression compatible with
-/// `lispm-writtingwell`.
+/// `lispm-writingwell`.
 pub fn format_synonyms_sexp(report: &SynonymReport) -> String {
     let items: Vec<String> = report
         .items

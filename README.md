@@ -64,7 +64,7 @@ make test-wasm    # build and smoke-test WASM in Node.js
 
 ### 1. Proofreading vs. LLMs
 
-Measured on the 18-sentence labeled proofreading suite from `lispm-writtingwell` (`bench/dataset.eld`: spelling/gibberish, grammar/agreement/article/duplication, mixed errors, and 6 clean negative controls) using the same deterministic S-expression schema (`temperature = 0` for all LLMs; determinism measured as byte-identical output across repeated runs on the first 5 sentences):
+Measured on the 18-sentence labeled proofreading suite from `lispm-writingwell` (`bench/dataset.eld`: spelling/gibberish, grammar/agreement/article/duplication, mixed errors, and 6 clean negative controls) using the same deterministic S-expression schema (`temperature = 0` for all LLMs; determinism measured as byte-identical output across repeated runs on the first 5 sentences):
 
 | Engine | p50 (ms) | p95 (ms) | Prec | Rec | F1 | FPR (clean) | Parse Err | Determ | Tokens (in / out) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

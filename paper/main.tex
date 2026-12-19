@@ -68,7 +68,7 @@ Real-time writing tools face a practical tension between analytical depth and in
 
 Many core proofreading operations do not require neural text generation. Spelling correction is a finite-state dictionary and edit-distance problem; synonym inspection is a part-of-speech-filtered lexical graph lookup \cite{miller1995wordnet,fellbaum1998wordnet}; common grammatical errors (agreement, articles, repetition, punctuation) are well captured by curated linguistic rules \cite{harper2025}; and explicit paragraph-level discourse breaks (unsupported causal conclusions, dangling demonstratives, abrupt topic shifts, and direct contradictions) can be expressed declaratively as Horn clauses \cite{kowalski1974predicate}.
 
-We designed \code{writingwell} as a lightweight, offline, embeddable library for editors such as \code{lispm-writtingwell} as well as arbitrary native and web binaries. Its design follows four constraints:
+We designed \code{writingwell} as a lightweight, offline, embeddable library for editors such as \code{lispm-writingwell} as well as arbitrary native and web binaries. Its design follows four constraints:
 \begin{enumerate}
   \item \textbf{Zero LLM dependency}: deterministic CPU execution with no API keys, network access, or GPU.
   \item \textbf{Multi-granularity pipeline}: unified lexical, grammar, syntax, discourse, symbolic Prolog verification, and numeric scoring in one pass.
